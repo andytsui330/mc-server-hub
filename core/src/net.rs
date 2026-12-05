@@ -4,8 +4,10 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use std::fs::{self, File};
 use std::io::{Read, Write};
+use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 use ureq::http::Uri;
 
 pub const ALLOWED_HOSTS: [&str; 8] = [
@@ -14,10 +16,11 @@ pub const ALLOWED_HOSTS: [&str; 8] = [
 ];
 /// 新版提醒只讀這個固定網址上的版本號，不下載、不換檔。
 pub const VERSION_URL: &str = "https://mc-hub-version.pages.dev/version.json";
-const USER_AGENT: &str = concat!("MCServerHub/", env!("CARGO_PKG_VERSION"));
+/// 產品名稱、版本與公開專案聯絡網址（Paper 等官方 API 要求可聯絡的 User-Agent；不放私人 Email）。
+const USER_AGENT: &str = concat!("MCServerHub/", env!("CARGO_PKG_VERSION"), " (+https://github.com/andytsui330/mc-server-hub)");
 
 #[derive(Clone,Copy)]
-pub enum Source { Existing,Modrinth,Temurin }
+pub enum Source { Existing,Modrinth,Temurin,Paper }
 
 pub fn check_url_from(url:&str,source:&Source)->Result<()> {
     if matches!(source,Source::Existing){return check_url(url);}
@@ -33,7 +36,13 @@ pub fn check_url_from(url:&str,source:&Source)->Result<()> {
                 if host!="github.com"||["%2f","%5c","%2e","\\"].iter().any(|s|lower.contains(s)) {return false;}
                 let parts:Vec<_>=path.split('/').collect();
                 parts.len()>=7&&parts[1]=="adoptium"&&parts[2].strip_prefix("temurin").and_then(|s|s.strip_suffix("-binaries")).is_some_and(|n|!n.is_empty()&&n.bytes().all(|b|b.is_ascii_digit()))&&parts[3]=="releases"&&parts[4]=="download"&&!parts.iter().any(|p|*p==".."||*p==".")
-            },Source::Existing=>false
+            },
+            Source::Paper=>{
+                let lower=path.to_ascii_lowercase();
+                if ["%2f","%5c","%2e","\\"].iter().any(|s|lower.contains(s))||path.split('/').any(|p|p==".."||p=="."){return false;}
+                (host=="fill.papermc.io"&&(path=="/v3/projects/paper"||path.starts_with("/v3/projects/paper/")))||(host=="fill-data.papermc.io"&&path.starts_with("/v1/objects/"))
+            },
+            Source::Existing=>false
         }
     });
     if ok{Ok(())}else{Err(UserError::new("下載網址不在這項功能的官方來源白名單，已停止。"))}
@@ -75,22 +84,63 @@ fn open(url: &str) -> Result<ureq::Body> {
     open_from(url,&Source::Existing)
 }
 
+/// 轉址每一跳：先換成完整網址，再用同一個來源白名單重查；外站、內網、相對寫法一律停止。
+pub fn follow_redirect(from:&str,location:&str,source:&Source)->Result<String>{
+    let next=redirect_target(from,location).ok_or_else(|| UserError::new("官方伺服器轉到看不懂的網址，已停止。"))?;
+    check_url_from(&next,source)?;
+    Ok(next)
+}
+
+/// 429 的 Retry-After：只收秒數，其他寫法用保守的 60 秒，最多等一小時。
+pub fn parse_retry_after(value:Option<&str>)->u64{
+    value.and_then(|v|v.trim().parse::<u64>().ok()).map_or(60,|n|n.clamp(1,3600))
+}
+
+/// 各網站要求稍候到何時；期限內不再連線（不密集重試）。
+#[derive(Default)]
+pub struct RateLimits(HashMap<String,Instant>);
+
+impl RateLimits{
+    pub fn block(&mut self,host:&str,secs:u64,now:Instant){self.0.insert(host.to_string(),now+Duration::from_secs(secs));}
+    /// 還要等幾秒（無條件進位）；期限已到就移除並回 None。
+    pub fn left(&mut self,host:&str,now:Instant)->Option<u64>{
+        let until=*self.0.get(host)?;
+        if now>=until{self.0.remove(host);return None;}
+        let d=until-now;Some(d.as_secs()+u64::from(d.subsec_nanos()>0))
+    }
+}
+
+static RETRY_AT:LazyLock<Mutex<RateLimits>>=LazyLock::new(||Mutex::new(RateLimits::default()));
+
+/// 一次回應之後該怎麼走：拿到資料、照白名單轉址、或被要求稍候。
+#[derive(Debug,PartialEq)]
+pub enum Hop{Done,Redirect(String),RateLimited(u64)}
+
+/// 每一跳的判斷（純函式，可離線測）：轉址目的地重查白名單，429 依 Retry-After，其他非 2xx 停止。
+pub fn next_hop(url:&str,status:u16,location:Option<&str>,retry_after:Option<&str>,source:&Source)->Result<Hop>{
+    if (300..400).contains(&status){return follow_redirect(url,location.unwrap_or(""),source).map(Hop::Redirect);}
+    if status==429{return Ok(Hop::RateLimited(parse_retry_after(retry_after)));}
+    if !(200..300).contains(&status){return Err(UserError::new(format!("官方伺服器回應錯誤（{status}），請稍後再試。")));}
+    Ok(Hop::Done)
+}
+
 fn open_from(url:&str,source:&Source)->Result<ureq::Body>{
     let agent = agent(Duration::from_secs(30));
     let mut url = url.to_string();
+    check_url_from(&url,source)?;
     for _ in 0..5 {
-        check_url_from(&url,source)?;
+        let host=url.parse::<Uri>().ok().and_then(|u|u.host().map(str::to_string)).unwrap_or_default();
+        if let Some(n)=RETRY_AT.lock().unwrap_or_else(|e|e.into_inner()).left(&host,Instant::now()){return Err(UserError::new(format!("官方伺服器請平台稍候，請約 {n} 秒後再試。")));}
         let resp = agent.get(&url).call().map_err(|_| UserError::new("連不上官方伺服器，請檢查網路後再試。"))?;
-        let status = resp.status();
-        if status.is_redirection() {
-            let loc = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("");
-            url = redirect_target(&url, loc).ok_or_else(|| UserError::new("官方伺服器轉到看不懂的網址，已停止。"))?;
-            continue;
+        let header=|k:&str|resp.headers().get(k).and_then(|v|v.to_str().ok()).map(str::to_string);
+        match next_hop(&url,resp.status().as_u16(),header("location").as_deref(),header("retry-after").as_deref(),source)?{
+            Hop::Redirect(next)=>url=next,
+            Hop::RateLimited(n)=>{
+                RETRY_AT.lock().unwrap_or_else(|e|e.into_inner()).block(&host,n,Instant::now());
+                return Err(UserError::new(format!("官方伺服器請求太頻繁，請約 {n} 秒後再試。")));
+            }
+            Hop::Done=>return Ok(resp.into_body()),
         }
-        if !status.is_success() {
-            return Err(UserError::new(format!("官方伺服器回應錯誤（{}），請稍後再試。", status.as_u16())));
-        }
-        return Ok(resp.into_body());
     }
     Err(UserError::new("官方網址轉址太多次，已停止。"))
 }

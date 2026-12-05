@@ -1,0 +1,862 @@
+[
+ {
+  "id": "3Br8wxJY",
+  "project_id": "9eGKb6K1",
+  "version_number": "bukkit-2.6.27",
+  "version_type": "beta",
+  "status": "listed",
+  "loaders": [
+   "bukkit",
+   "folia",
+   "paper",
+   "purpur",
+   "spigot"
+  ],
+  "game_versions": [
+   "1.20.6",
+   "1.21",
+   "1.21.1",
+   "1.21.4"
+  ],
+  "date_published": "2026-10-28T08:50:12.069441Z",
+  "dependencies": [],
+  "files": [
+   {
+    "filename": "voicechat-bukkit-2.6.27.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/3Br8wxJY/voicechat-bukkit-2.6.27.jar",
+    "hashes": {
+     "sha1": "1e367706440cbcb6c380d54527dc4f3c66443cf1"
+    },
+    "size": 940342,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "dyhq1XyO",
+  "project_id": "9eGKb6K1",
+  "version_number": "fabric-1.21.1-2.6.27",
+  "version_type": "beta",
+  "status": "listed",
+  "loaders": [
+   "fabric"
+  ],
+  "game_versions": [
+   "1.21",
+   "1.21.1"
+  ],
+  "date_published": "2026-10-28T08:18:02.169055Z",
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ],
+  "files": [
+   {
+    "filename": "voicechat-fabric-1.21.1-2.6.27.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/dyhq1XyO/voicechat-fabric-1.21.1-2.6.27.jar",
+    "hashes": {
+     "sha1": "0b078093df28328d8faa0dc6495969bab5c75707"
+    },
+    "size": 5389006,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "CxMI5WBR",
+  "project_id": "9eGKb6K1",
+  "version_number": "bukkit-2.6.26",
+  "version_type": "beta",
+  "status": "listed",
+  "loaders": [
+   "bukkit",
+   "folia",
+   "paper",
+   "purpur",
+   "spigot"
+  ],
+  "game_versions": [
+   "1.20.6",
+   "1.21",
+   "1.21.1",
+   "1.21.4"
+  ],
+  "date_published": "2026-10-24T09:47:24.651984Z",
+  "dependencies": [],
+  "files": [
+   {
+    "filename": "voicechat-bukkit-2.6.26.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/CxMI5WBR/voicechat-bukkit-2.6.26.jar",
+    "hashes": {
+     "sha1": "78da2fe241051042e91032045e546a7e3cbdfa1b"
+    },
+    "size": 939783,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "Ue35nhwF",
+  "project_id": "9eGKb6K1",
+  "version_number": "velocity-2.6.26",
+  "version_type": "alpha",
+  "status": "listed",
+  "loaders": [
+   "velocity"
+  ],
+  "game_versions": [
+   "1.20.6",
+   "1.21",
+   "1.21.1",
+   "1.21.4"
+  ],
+  "date_published": "2026-10-24T09:46:32.334300Z",
+  "dependencies": [],
+  "files": [
+   {
+    "filename": "voicechat-velocity-2.6.26.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/Ue35nhwF/voicechat-velocity-2.6.26.jar",
+    "hashes": {
+     "sha1": "ed73c2f1c006f78ce1616dd7cd6c01e0f4f1b9e1"
+    },
+    "size": 106297,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "zdIS5aiv",
+  "project_id": "9eGKb6K1",
+  "version_number": "fabric-1.21.1-2.6.26",
+  "version_type": "beta",
+  "status": "listed",
+  "loaders": [
+   "fabric"
+  ],
+  "game_versions": [
+   "1.21",
+   "1.21.1"
+  ],
+  "date_published": "2026-10-24T09:16:04.881861Z",
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ],
+  "files": [
+   {
+    "filename": "voicechat-fabric-1.21.1-2.6.26.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/zdIS5aiv/voicechat-fabric-1.21.1-2.6.26.jar",
+    "hashes": {
+     "sha1": "df902c43f1c69af157b099d64d9fb9c98e4cc561"
+    },
+    "size": 5388866,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "5OqsnSs7",
+  "project_id": "9eGKb6K1",
+  "version_number": "bukkit-2.6.25",
+  "version_type": "release",
+  "status": "listed",
+  "loaders": [
+   "bukkit",
+   "folia",
+   "paper",
+   "purpur",
+   "spigot"
+  ],
+  "game_versions": [
+   "1.20.6",
+   "1.21",
+   "1.21.1",
+   "1.21.4"
+  ],
+  "date_published": "2026-10-22T15:18:39.970969Z",
+  "dependencies": [],
+  "files": [
+   {
+    "filename": "voicechat-bukkit-2.6.25.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/5OqsnSs7/voicechat-bukkit-2.6.25.jar",
+    "hashes": {
+     "sha1": "7e1113545d931e5a188a21d0ef806371f13813ea"
+    },
+    "size": 939410,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "TpkODIVZ",
+  "project_id": "9eGKb6K1",
+  "version_number": "fabric-1.21.1-2.6.25",
+  "version_type": "beta",
+  "status": "listed",
+  "loaders": [
+   "fabric"
+  ],
+  "game_versions": [
+   "1.21",
+   "1.21.1"
+  ],
+  "date_published": "2026-10-22T14:43:20.232287Z",
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ],
+  "files": [
+   {
+    "filename": "voicechat-fabric-1.21.1-2.6.25.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/TpkODIVZ/voicechat-fabric-1.21.1-2.6.25.jar",
+    "hashes": {
+     "sha1": "6787627a52c08950879ac28f2edd6750fb46bb0e"
+    },
+    "size": 5388094,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "EJth3OAr",
+  "project_id": "9eGKb6K1",
+  "version_number": "bukkit-2.6.24",
+  "version_type": "release",
+  "status": "listed",
+  "loaders": [
+   "bukkit",
+   "folia",
+   "paper",
+   "purpur",
+   "spigot"
+  ],
+  "game_versions": [
+   "1.20.6",
+   "1.21",
+   "1.21.1",
+   "1.21.4"
+  ],
+  "date_published": "2026-09-20T07:57:47.681341Z",
+  "dependencies": [],
+  "files": [
+   {
+    "filename": "voicechat-bukkit-2.6.24.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/EJth3OAr/voicechat-bukkit-2.6.24.jar",
+    "hashes": {
+     "sha1": "bdc44827f53e392800935452dc2c6e6e20f378d4"
+    },
+    "size": 939426,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "6PKCVne5",
+  "project_id": "9eGKb6K1",
+  "version_number": "fabric-1.21.1-2.6.24",
+  "version_type": "beta",
+  "status": "listed",
+  "loaders": [
+   "fabric"
+  ],
+  "game_versions": [
+   "1.21",
+   "1.21.1"
+  ],
+  "date_published": "2026-09-20T07:24:50.061559Z",
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ],
+  "files": [
+   {
+    "filename": "voicechat-fabric-1.21.1-2.6.24.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/6PKCVne5/voicechat-fabric-1.21.1-2.6.24.jar",
+    "hashes": {
+     "sha1": "5abe8af0b85acc94506caa0a36ccc59836956dd2"
+    },
+    "size": 5386871,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "IhqyykOv",
+  "project_id": "9eGKb6K1",
+  "version_number": "bukkit-2.6.23",
+  "version_type": "release",
+  "status": "listed",
+  "loaders": [
+   "bukkit",
+   "folia",
+   "paper",
+   "purpur",
+   "spigot"
+  ],
+  "game_versions": [
+   "1.20.6",
+   "1.21",
+   "1.21.1",
+   "1.21.4"
+  ],
+  "date_published": "2026-09-04T16:18:51.721863Z",
+  "dependencies": [],
+  "files": [
+   {
+    "filename": "voicechat-bukkit-2.6.23.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/IhqyykOv/voicechat-bukkit-2.6.23.jar",
+    "hashes": {
+     "sha1": "52da2a64287b7a495e6bb59c7756e83603104b66"
+    },
+    "size": 939356,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "IuO0uiwO",
+  "project_id": "9eGKb6K1",
+  "version_number": "fabric-1.21.1-2.6.23",
+  "version_type": "beta",
+  "status": "listed",
+  "loaders": [
+   "fabric"
+  ],
+  "game_versions": [
+   "1.21",
+   "1.21.1"
+  ],
+  "date_published": "2026-09-04T15:50:40.190874Z",
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ],
+  "files": [
+   {
+    "filename": "voicechat-fabric-1.21.1-2.6.23.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/IuO0uiwO/voicechat-fabric-1.21.1-2.6.23.jar",
+    "hashes": {
+     "sha1": "b4b0f4a41aeae98098849e80a4b499f42ce01ca3"
+    },
+    "size": 5373534,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "VS5X7jZd",
+  "project_id": "9eGKb6K1",
+  "version_number": "fabric-1.21.1-2.6.22",
+  "version_type": "release",
+  "status": "listed",
+  "loaders": [
+   "fabric"
+  ],
+  "game_versions": [
+   "1.21",
+   "1.21.1"
+  ],
+  "date_published": "2026-08-08T11:52:51.629181Z",
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ],
+  "files": [
+   {
+    "filename": "voicechat-fabric-1.21.1-2.6.22.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/VS5X7jZd/voicechat-fabric-1.21.1-2.6.22.jar",
+    "hashes": {
+     "sha1": "2b3f229ed746955b756807a92e09e9a32d636776"
+    },
+    "size": 5369475,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "62MVmInV",
+  "project_id": "9eGKb6K1",
+  "version_number": "bukkit-2.6.21",
+  "version_type": "release",
+  "status": "listed",
+  "loaders": [
+   "bukkit",
+   "folia",
+   "paper",
+   "purpur",
+   "spigot"
+  ],
+  "game_versions": [
+   "1.20.6",
+   "1.21",
+   "1.21.1",
+   "1.21.4"
+  ],
+  "date_published": "2026-07-19T11:39:46.703721Z",
+  "dependencies": [],
+  "files": [
+   {
+    "filename": "voicechat-bukkit-2.6.21.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/62MVmInV/voicechat-bukkit-2.6.21.jar",
+    "hashes": {
+     "sha1": "9633e96b42eab266087ccfec8d1d1b29611dcb2b"
+    },
+    "size": 939287,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "jd1cFrJn",
+  "project_id": "9eGKb6K1",
+  "version_number": "fabric-1.21.1-2.6.21",
+  "version_type": "release",
+  "status": "listed",
+  "loaders": [
+   "fabric"
+  ],
+  "game_versions": [
+   "1.21",
+   "1.21.1"
+  ],
+  "date_published": "2026-07-19T11:04:23.584157Z",
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ],
+  "files": [
+   {
+    "filename": "voicechat-fabric-1.21.1-2.6.21.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/jd1cFrJn/voicechat-fabric-1.21.1-2.6.21.jar",
+    "hashes": {
+     "sha1": "101515616e310c671f04b89d0908857ebc55bf53"
+    },
+    "size": 5364892,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "dbzBkplC",
+  "project_id": "9eGKb6K1",
+  "version_number": "neoforge-1.21.1-2.6.21",
+  "version_type": "release",
+  "status": "listed",
+  "loaders": [
+   "neoforge"
+  ],
+  "game_versions": [
+   "1.21",
+   "1.21.1"
+  ],
+  "date_published": "2026-07-19T11:03:00.720503Z",
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9eGKb6K1",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ],
+  "files": [
+   {
+    "filename": "voicechat-neoforge-1.21.1-2.6.21.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/dbzBkplC/voicechat-neoforge-1.21.1-2.6.21.jar",
+    "hashes": {
+     "sha1": "f72eff26b1156fdce12ef18c5792c48a54340142"
+    },
+    "size": 4913870,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "7wUBXQ5w",
+  "project_id": "9eGKb6K1",
+  "version_number": "bukkit-2.6.20",
+  "version_type": "release",
+  "status": "listed",
+  "loaders": [
+   "bukkit",
+   "folia",
+   "paper",
+   "purpur",
+   "spigot"
+  ],
+  "game_versions": [
+   "1.20.6",
+   "1.21",
+   "1.21.1",
+   "1.21.4"
+  ],
+  "date_published": "2026-06-21T13:09:09.137296Z",
+  "dependencies": [],
+  "files": [
+   {
+    "filename": "voicechat-bukkit-2.6.20.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/7wUBXQ5w/voicechat-bukkit-2.6.20.jar",
+    "hashes": {
+     "sha1": "3d02324ee4dcc40ba9501cf889e14373e419cfbb"
+    },
+    "size": 938745,
+    "primary": true
+   }
+  ]
+ },
+ {
+  "id": "IttovdN3",
+  "project_id": "9eGKb6K1",
+  "version_number": "fabric-1.21.1-2.6.20",
+  "version_type": "release",
+  "status": "listed",
+  "loaders": [
+   "fabric"
+  ],
+  "game_versions": [
+   "1.21",
+   "1.21.1"
+  ],
+  "date_published": "2026-06-21T12:39:44.419429Z",
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ],
+  "files": [
+   {
+    "filename": "voicechat-fabric-1.21.1-2.6.20.jar",
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/IttovdN3/voicechat-fabric-1.21.1-2.6.20.jar",
+    "hashes": {
+     "sha1": "82e475b258bd887e03d6d93d6564fa5ea869c6ee"
+    },
+    "size": 5361828,
+    "primary": true
+   }
+  ]
+ }
+]

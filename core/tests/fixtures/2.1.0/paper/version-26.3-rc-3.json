@@ -1,0 +1,23 @@
+{
+ "version": {
+  "id": "26.3-rc-3",
+  "support": {
+   "status": "UNSUPPORTED",
+   "end": "2026-09-15"
+  },
+  "java": {
+   "version": {
+    "minimum": 25
+   },
+   "flags": {
+    "recommended": [
+     "-XX:+UseCompactObjectHeaders",
+     "-XX:+AlwaysPreTouch"
+    ]
+   }
+  }
+ },
+ "builds": [
+  1
+ ]
+}

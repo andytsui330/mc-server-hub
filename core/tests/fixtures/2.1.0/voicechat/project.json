@@ -1,0 +1,22 @@
+{
+ "id": "9eGKb6K1",
+ "slug": "simple-voice-chat",
+ "title": "Simple Voice Chat",
+ "project_type": "mod",
+ "client_side": "optional",
+ "server_side": "optional",
+ "loaders": [
+  "bukkit",
+  "bungeecord",
+  "fabric",
+  "folia",
+  "forge",
+  "neoforge",
+  "paper",
+  "purpur",
+  "quilt",
+  "spigot",
+  "velocity",
+  "waterfall"
+ ]
+}

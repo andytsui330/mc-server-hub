@@ -5,15 +5,15 @@
 
 點上方按鈕下載最新版；所有版本、檢查碼與更新說明見 [Releases](https://github.com/andytsui330/mc-server-hub/releases)。Windows 只提供安裝檔，Mac 只提供 DMG，不提供 2.0 可攜 ZIP。
 
-在自己的電腦開 Minecraft Java 版伺服器：看誰在線、正常開關機、看主控台、下常用指令，以及管理玩家、模組與世界備份。介面使用繁體中文；此處說明以 2.0 為準。
+在自己的電腦開 Minecraft Java 版伺服器：看誰在線、正常開關機、看主控台、下常用指令，以及管理玩家、模組、Paper 插件、遊戲內語音與世界備份。介面使用繁體中文；此處說明以 2.1 為準。
 
 | 平台 | 目前進度 |
 | :-- | :-- |
 | Windows x64 | 目標 Windows 10／11。正式安裝檔已實走下載、安裝、開啟，並驗過解除安裝與既有真服短測；缺少 WebView2 的乾淨電腦自動補裝尚未實測。 |
-| Mac Intel | universal DMG，Intel／macOS 15.8.1 原生操作及真實建服通過；下載後首次開啟已實測（見下方「強制打開」）；登入啟動仍未驗。Mac 從 2.0.1 起提供自動更新檔，可在「設定 → 更新」更新：從 2.0.0／2.0.1 更新時，下載到 100% 後請關掉平台再重新打開；2.0.2 起更新完會自動重開。更新失敗時請到 Releases 手動下載新版。 |
+| Mac Intel | universal DMG，Intel／macOS 15.8.1 原生操作及真實建服通過；下載後首次開啟已實測（見下方「強制打開」）；登入啟動仍未驗。Mac 從 2.0.1 起提供自動更新檔，可在「設定 → 更新」更新：從 2.0.0／2.0.1 更新時，下載到 100% 後請關掉平台再重新打開；從 2.0.2 起更新完會自動重開（2.0.2 → 2.1.0 已在 Intel Mac 實測）。2.1.0 的 Paper、插件與語音設定已在 Intel Mac（macOS 15.8.3）實機操作。更新失敗時請到 Releases 手動下載新版。 |
 | Mac Apple 晶片 | DMG 內含 arm64 程式；Apple 晶片實機驗收暫緩，仍標示未驗，不能以 Intel 結果代替。 |
 
-Mac 打包下限設為 macOS 11，這是建置設定，不代表所有 macOS 版本均已實測。已驗與仍未驗的範圍見 [第12步驗收紀錄](docs/step12-readiness.md)。
+Mac 打包下限設為 macOS 11，這是建置設定，不代表所有 macOS 版本均已實測。已驗與仍未驗的範圍見 [2.1.0 驗收紀錄](docs/2.1.0-驗收.md)（2.0 的見 [第12步驗收紀錄](docs/step12-readiness.md)）。
 
 > English — A local desktop manager for Minecraft: Java Edition servers. Tauri 2 + Rust + React; Traditional Chinese interface. The control interface uses internal desktop IPC, not a listening HTTP server. Server game ports are separate and may be reachable according to your server/network settings. Not an official Minecraft product.
 
@@ -41,9 +41,12 @@ Mac 打包下限設為 macOS 11，這是建置設定，不代表所有 macOS 版
 ## 能做什麼
 
 - **開關機與主控台**：正常存檔關機、記憶體與玩家資訊、常見開機錯誤說明；未知在線資料會明示待確認。
-- **建服與常用指令**：原版、Fabric、Forge、NeoForge；中文指令選單與 Windows `Ctrl K`／Mac `⌘ K` 搜尋，危險指令要再確認。
+- **建服與常用指令**：原版、Paper、Fabric、Forge、NeoForge；中文指令選單與 Windows `Ctrl K`／Mac `⌘ K` 搜尋，危險指令要再確認。
 - **玩家與遊戲設定**：「管理伺服器」調整 OP、白名單、封鎖與踢人；常用 15 項設定附說明，儲存前留備份。
 - **世界與模組**：關機備份／還原、還原前快照、保留份數與排程；同遊戲版本／載入器的 Modrinth 模組搜尋、必要相依與更新清單，確認後才套用。
+- **Paper 伺服器**（2.1 起）：從 PaperMC 官方建服並核對 SHA-256；也能加入既有 Paper 資料夾，加入前先預覽會管理哪些世界。
+- **插件管理**（Paper，2.1 起）：Modrinth 搜尋相容插件、必要相依、本機匯入；安裝、更新、停用、啟用都先列清單再換檔，開機後顯示有沒有載入成功。
+- **遊戲內語音**（2.1 起）：Simple Voice Chat 五步驟引導，支援 Paper＋Fabric 玩家、Fabric＋Fabric 玩家；產生給朋友的安裝指引，連線結果分「平台檢測」與「朋友回報」標示。
 - **平台設定**：系統匣、登入啟動、深淺色、字級、音效／音量、當機與每日重開；重開預設關閉且有次數上限。
 
 完整操作見 [使用說明](docs/使用說明.txt)。
@@ -60,7 +63,9 @@ Windows 解除安裝只移除平台程式、開始功能表入口及安裝登記
 - 查版本／建服、模組搜尋與下載、Java 查詢與下載、檢查平台更新會連到對應官方服務。更新檢查可關閉；不自動上傳主控台、玩家、設定或診斷檔。
 - 平台更新、Java 安裝與模組套用都需確認。下載核對大小／雜湊，平台更新另驗簽章；正式更新器不接受未簽更新。Minecraft EULA 必須本人同意。
 - 未由平台管理的模組保持原狀；相同版本篩選不保證整包遊戲相容。交易中斷後可能需要人工救援；備份不能取代獨立離機副本。
-- 安裝與真服測試的歷程見 [第11步驗證紀錄](docs/step11-packaging.md)；發佈時仍未驗的項目見 [第12步驗收紀錄](docs/step12-readiness.md)。正式版只從 Releases 下載；本機測試包不是正式下載版。
+- 語音：平台只能從開服電腦檢查語音服務有沒有回應；**外網語音尚未經真實玩家驗證**，區網、外網與雙向通話要朋友實測。路由器與防火牆轉送要自己設定。Forge／NeoForge 沒有語音引導。
+- 加入既有 Paper 伺服器只經自動測試，尚未用真實伺服器副本驗證；加入前請先備份。2.1 新增的插件、語音與交易紀錄 2.0.x 看不懂，不支援降回 2.0.x。
+- 安裝與真服測試的歷程見 [第11步驗證紀錄](docs/step11-packaging.md)；2.0 發佈時仍未驗的項目見 [第12步驗收紀錄](docs/step12-readiness.md)，2.1.0 的見 [2.1.0 驗收紀錄](docs/2.1.0-驗收.md)。正式版只從 Releases 下載；本機測試包不是正式下載版。
 
 ## 核對下載檔案
 

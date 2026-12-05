@@ -72,6 +72,11 @@ impl<F: FnMut(&str) -> Result<Value>> Modrinth<F> {
     ) -> Result<InstallPlan> {
         self.plan(target, &[project.to_owned()], dir)
     }
+    /// 同 `plan_install`，但精確採用指定版本（語音配對用），不換成 latest。
+    pub fn plan_install_version(&mut self, target: &Target, project: &str, version_id: &str, dir: &Path) -> Result<InstallPlan> {
+        check_id(version_id)?;
+        self.plan_at(target, &[project.to_owned()], Some(version_id), dir)
+    }
     pub fn check_updates(&mut self, target: &Target, dir: &Path) -> Result<Vec<Value>> {
         check_target(target)?;
         let base = manifest(dir)?;
@@ -140,15 +145,22 @@ impl<F: FnMut(&str) -> Result<Value>> Modrinth<F> {
         })
     }
     fn plan(&mut self, target: &Target, projects: &[String], dir: &Path) -> Result<InstallPlan> {
+        self.plan_at(target, projects, None, dir)
+    }
+    fn plan_at(&mut self, target: &Target, projects: &[String], version: Option<&str>, dir: &Path) -> Result<InstallPlan> {
         check_target(target)?;
         let base = manifest(dir)?;
         check_manifest_target(&base, target)?;
         if projects.is_empty() || projects.len() > 100 {
             return Err(err("請選擇 1 到 100 個模組。"));
         }
+        // 指定版本只對單一模組有意義（版本編號屬於某一個專案）。
+        if version.is_some() && projects.len() != 1 {
+            return Err(err("指定版本時一次只能安裝一個模組。"));
+        }
         let mut state = Resolution::default();
         for project in projects {
-            self.resolve(target, Some(project), None, false, &mut state)?;
+            self.resolve(target, Some(project), version, false, &mut state)?;
         }
         let files = state.files;
         let mut names = HashSet::new();

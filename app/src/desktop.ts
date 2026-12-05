@@ -7,6 +7,11 @@ export function pickFolder(): Promise<string | null> {
   return invoke("pick_folder");
 }
 
+/** 只選一個 .jar（插件匯入用）；平台之後會複製一份，原檔不動。 */
+export function pickPluginJar(): Promise<string | null> {
+  return invoke("pick_plugin_jar");
+}
+
 export function closeWindow(): Promise<void> {
   return invoke("close_window");
 }

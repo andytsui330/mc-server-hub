@@ -39,6 +39,47 @@ pub fn child(root: &Path, rel: &Path) -> crate::Result<PathBuf> {
     Ok(root.join(rel))
 }
 
+/// 整條路徑（含已存在的每一層上層）都不能是捷徑連結；Windows 一律擋下任何重新導向點（含連接點）。
+pub fn reject_links(path: &Path) -> crate::Result<()> {
+    let absolute = std::path::absolute(path).map_err(|_| crate::UserError::new("無法檢查檔案路徑。"))?;
+    for at in absolute.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        match fs::symlink_metadata(at) {
+            Ok(m) => {
+                #[cfg(windows)]
+                let link = {
+                    use std::os::windows::fs::MetadataExt;
+                    m.file_attributes() & 0x400 != 0 || m.file_type().is_symlink()
+                };
+                #[cfg(not(windows))]
+                let link = m.file_type().is_symlink();
+                if link {
+                    return Err(crate::UserError::new(format!("路徑「{}」包含捷徑連結，已停止以保護其他資料。", at.display())));
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+            Err(_) => return Err(crate::UserError::new("無法檢查檔案路徑。")),
+        }
+    }
+    Ok(())
+}
+
+/// 檔案的 SHA-256（小寫十六進位）與大小。
+pub fn sha256_file(path: &Path) -> io::Result<(String, u64)> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut f = File::open(path)?;
+    let (mut sha, mut buf, mut size) = (Sha256::new(), vec![0u8; 65536], 0u64);
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        sha.update(&buf[..n]);
+    }
+    Ok((sha.finalize().iter().map(|b| format!("{b:02x}")).collect(), size))
+}
+
 /// 新伺服器的資料夾名稱：1–40 字、沒有 Windows 不准的符號、不以句點或空白結尾、不是 CON／COM1 這類保留名。
 pub fn check_folder_name(name: &str) -> Option<&'static str> {
     let len = name.chars().count();

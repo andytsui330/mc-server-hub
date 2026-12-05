@@ -5,6 +5,7 @@ export interface Server {
   mem_hist: number[]; uptime_s: number | null; stopping_s?: number; can_force?: boolean;
   loader?:string; maintenance?:{busy:boolean;ok?:boolean;text:string}; automation_note?:string;restart_attempts?:number;restart_pending?:boolean;backup_schedule_note?:string; backup_busy?: boolean; backup?: {ok?: boolean; text: string}; problem?: string; modded?: boolean;
   address?: string; icon?: string; color?: string;
+  adopt?: {mode: 'managed'|'inventory_only'; entry?: string|null; reason?: string}|null;
 }
 export interface Command {id: string; name: string; cat: string; tpl: string; fields: string[]; danger?: ''|'confirm'|'strong'; preview?: string; note?: string; uncertain?: boolean; special?: string; confirm_if_false?: boolean}
 export interface FieldSpec {label: string; kind: string; min?: number; max?: number; default?: number; optional?: boolean; picks?: [string,string,number?][]}
@@ -25,7 +26,7 @@ export const gb = (n: number) => (n/1024).toFixed(1);
 export const normalizeValues = (values:Record<string,string>) => Object.fromEntries(Object.entries(values).map(([key,value])=>[key,value.trim()]));
 export const pad2 = (n: number) => String(n).padStart(2,'0');
 export function fmtUp(s: number | null) {if(s == null)return '—';const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=Math.floor(s%60);return h?`${h}:${pad2(m)}:${pad2(x)}`:`${m}:${pad2(x)}`}
-export function powerSpec(s: Server){if(s.state==='stopped')return {cls:'',text:s.maintenance?.busy?'處理中…':s.restart_pending?'等候自動重開':s.backup_busy?'備份中…':'開機',disabled:!!(s.backup_busy||s.maintenance?.busy||s.restart_pending)};if(s.state==='starting')return {cls:'busy',text:'開機中…'};if(s.state==='running')return {cls:'out',text:'關機'};if(s.state==='stopping')return {cls:s.can_force?'force':'busy',text:s.can_force?'強制結束':`關機中…（${s.stopping_s??0} 秒）`};return {cls:'ext',text:'在別處開的'}}
+export function powerSpec(s: Server){if(s.state==='stopped'&&s.adopt?.mode==='inventory_only')return {cls:'',text:'只登記',disabled:true};if(s.state==='stopped')return {cls:'',text:s.maintenance?.busy?'處理中…':s.restart_pending?'等候自動重開':s.backup_busy?'備份中…':'開機',disabled:!!(s.backup_busy||s.maintenance?.busy||s.restart_pending)};if(s.state==='starting')return {cls:'busy',text:'開機中…'};if(s.state==='running')return {cls:'out',text:'關機'};if(s.state==='stopping')return {cls:s.can_force?'force':'busy',text:s.can_force?'強制結束':`關機中…（${s.stopping_s??0} 秒）`};return {cls:'ext',text:'在別處開的'}}
 
 /** 指令搜尋快捷鍵的顯示文字：Mac 用 ⌘K，其他平台用 Ctrl K（兩種按法程式都接受）。 */
 export const searchKey = typeof navigator !== 'undefined' && /Mac/i.test(navigator.userAgent) ? '⌘K' : 'Ctrl K';

@@ -155,6 +155,22 @@ async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+async fn pick_plugin_jar(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    // 2.1.0 插件匯入：只挑 .jar；平台只讀它、複製進 plugins，不執行。
+    tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title("選擇插件 JAR")
+            .add_filter("插件 JAR", &["jar"])
+            .blocking_pick_file()
+            .map(|path| path.into_path().map(|p| p.to_string_lossy().into_owned()).map_err(|e| e.to_string()))
+            .transpose()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn close_window(window: tauri::Window) -> Result<(), String> {
     window.close().map_err(|e| e.to_string())
 }
@@ -263,7 +279,7 @@ fn main() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![api, pick_folder, close_window])
+        .invoke_handler(tauri::generate_handler![api, pick_folder, pick_plugin_jar, close_window])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let hub = window.state::<Arc<Hub>>();

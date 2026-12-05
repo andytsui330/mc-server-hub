@@ -270,7 +270,23 @@ fn world_level(server: &Path) -> Result<String> {
     if !safe_name(&level) || level.starts_with(".mchub-") {
         return Err(error("世界名稱無效"));
     }
+    // level-name 含路徑而世界只在子資料夾：平台備份涵蓋不到，不能假裝備份成功
+    // 根目錄就算有同名資料夾也不是現役世界，不能拿它來備份或還原
+    if raw.contains(['/', '\\']) && server.join(&raw).is_dir() {
+        return Err(error(format!("世界放在子資料夾「{raw}」，平台備份不涵蓋；請自行備份這個資料夾")));
+    }
     Ok(level)
+}
+
+/// 平台備份涵蓋哪些世界、哪些額外世界不在裡面（只列出，不刪不搬）。
+fn coverage(server: &Path) -> Value {
+    let c = crate::adopt::world_coverage(server);
+    json!({"covered": c["covered"], "uncovered": c["uncovered"], "backup_blocked": c["backup_blocked"]})
+}
+
+fn uncovered_names(coverage: &Value) -> Option<String> {
+    let names: Vec<&str> = coverage["uncovered"].as_array()?.iter().filter_map(|u| u["name"].as_str()).collect();
+    (!names.is_empty()).then(|| names.join("、"))
 }
 
 fn world_names(level: &str) -> Vec<String> {
@@ -567,6 +583,12 @@ pub fn backup_world_to(server_dir: &Path, root: &Path, keep: usize) -> Result<Va
     }
     let (server, root, level) = locations(server_dir, root)?;
     let mut result = make_backup(&server, &root, &level, "backup", false)?;
+    let coverage = coverage(&server);
+    if let Some(names) = uncovered_names(&coverage) {
+        let covered: Vec<&str> = coverage["covered"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        result["text"] = json!(format!("{}\n只備份世界 {}；不包含：{names}（請自行備份，平台不會刪除或搬移它們）", result["text"].as_str().unwrap_or(""), covered.join("、")));
+    }
+    result["coverage"] = coverage;
     for old in complete_backups(&server, &root, &level)?
         .into_iter()
         .skip(keep)
@@ -589,7 +611,7 @@ pub fn backup_world_to(server_dir: &Path, root: &Path, keep: usize) -> Result<Va
 
 pub fn list_backups(server_dir: &Path, root: &Path) -> Result<Value> {
     let (server, root, level) = locations(server_dir, root)?;
-    Ok(json!({"ok": true, "backups": complete_backups(&server, &root, &level)?}))
+    Ok(json!({"ok": true, "backups": complete_backups(&server, &root, &level)?, "coverage": coverage(&server)}))
 }
 
 /// 先驗證來源、快照現況、stage 對帳，再交換三個世界；交換出錯就按反序復原。

@@ -339,3 +339,25 @@ fn rejects_links_in_worlds_backup_root_and_restore_source() {
     junction(&top.join("world_nether"), &external);
     assert!(backup_world_to(&top, &top.join("backups"), 10).is_err());
 }
+
+#[test]
+fn backup_lists_extra_worlds_as_uncovered_and_restore_leaves_them() {
+    let dir = fixture();
+    fs::create_dir_all(dir.join("world/dimensions/minecraft/the_nether")).unwrap();
+    fs::write(dir.join("world/dimensions/minecraft/the_nether/level.dat"), b"nether").unwrap();
+    fs::create_dir_all(dir.join("creative")).unwrap();
+    fs::write(dir.join("creative/level.dat"), b"extra world").unwrap();
+    let root = dir.join("backups");
+    let saved = backup_world_to(&dir, &root, 10).unwrap();
+    assert_eq!(saved["coverage"]["covered"], serde_json::json!(["world"]));
+    assert_eq!(saved["coverage"]["uncovered"][0]["name"], "creative", "{saved}");
+    assert!(PathBuf::from(saved["path"].as_str().unwrap())
+        .join("world/dimensions/minecraft/the_nether/level.dat")
+        .is_file());
+    assert!(!PathBuf::from(saved["path"].as_str().unwrap()).join("creative").exists());
+    fs::write(dir.join("world/level.dat"), b"changed").unwrap();
+    restore_world(&dir, &root, &backup_name(&saved)).unwrap();
+    assert_eq!(fs::read(dir.join("world/level.dat")).unwrap(), b"original");
+    assert_eq!(fs::read(dir.join("creative/level.dat")).unwrap(), b"extra world", "還原不能動額外世界");
+    assert!(list_backups(&dir, &root).unwrap()["coverage"]["uncovered"][0]["name"] == "creative");
+}

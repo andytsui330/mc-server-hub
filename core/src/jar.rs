@@ -72,6 +72,11 @@ impl Jar {
         Ok(Jar { file, entries })
     }
 
+    /// 某個檔解壓後的大小（讀之前先限制大小用）；沒有這個檔回 None。
+    pub fn entry_size(&self, name: &str) -> Option<u64> {
+        self.entries.iter().find(|e| e.name == name).map(|e| e.size)
+    }
+
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|e| e.name.as_str())
     }

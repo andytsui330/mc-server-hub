@@ -56,6 +56,9 @@ pub fn default_links() -> Value {
            {"name": "Chunkbase（找村莊、要塞）", "url": "https://www.chunkbase.com/apps/"}])
 }
 
+/// 開機改正記錯類型的結果：(改正的伺服器 id, 原本記的類型) 與改前備份檔。
+pub type PaperFix = (Vec<(String, String)>, Option<PathBuf>);
+
 #[derive(Debug)]
 pub struct Settings {
     pub path: PathBuf,
@@ -119,6 +122,36 @@ impl Settings {
         prefs
     }
 
+    /// 開機時改正被記錯成 NeoForge／Forge 的 Paper（判斷由 misrecorded 決定）：
+    /// 只改 loader 與版本標籤結尾的「 · 舊類型」，其他欄位不動；有要改才先整份備份再存，存失敗就整份還原。
+    /// 回傳 (改正的伺服器 id 與原類型, 備份檔)。
+    pub fn fix_misrecorded_paper(&mut self, misrecorded: impl Fn(&Path, &str) -> bool) -> io::Result<PaperFix> {
+        let mut next = self.data.clone();
+        let mut fixed = Vec::new();
+        for s in next.get_mut("servers").and_then(Value::as_array_mut).into_iter().flatten() {
+            let (Some(dir), Some(old)) = (s["dir"].as_str(), s["loader"].as_str().map(String::from)) else { continue };
+            if !misrecorded(Path::new(dir), &old) {
+                continue;
+            }
+            s["loader"] = json!("Paper");
+            if let Some(base) = s["version"].as_str().and_then(|v| v.strip_suffix(&format!(" · {old}"))) {
+                s["version"] = json!(format!("{base} · Paper"));
+            }
+            fixed.push((s["id"].as_str().unwrap_or("").to_string(), old));
+        }
+        if fixed.is_empty() {
+            return Ok((fixed, None));
+        }
+        let backup = self.path.with_file_name(format!("config.before-paper-fix-{}.json", unix_now()));
+        std::fs::copy(&self.path, &backup)?;
+        let old = std::mem::replace(&mut self.data, next);
+        if let Err(e) = self.save() {
+            self.data = old;
+            return Err(e);
+        }
+        Ok((fixed, Some(backup)))
+    }
+
     pub fn reset(&mut self) -> io::Result<PathBuf> {
         let backup = self.path.with_file_name(format!("config.before-reset-{}.json", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()));
         std::fs::copy(&self.path, &backup)?;
@@ -157,6 +190,13 @@ fn import_1x(dir: &Path) -> io::Result<Map<String, Value>> {
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// 接管時判定為「只登記盤點」的伺服器：平台不開關機、不寫入（設定欄位 adopt.mode）。
+pub const INVENTORY_ONLY_MSG: &str = "這台是「只登記盤點」：加入時平台沒辦法確定能安全操作它（例如看不出實際入口，或世界正被別的程式使用），所以不開關機、不備份還原、也不改檔。情況改善後（例如關掉外部程式、補好啟動檔），請先從清單移除，再用「加入現有資料夾」重新檢查。";
+
+pub fn inventory_only(server_cfg: &Value) -> bool {
+    server_cfg["adopt"]["mode"] == "inventory_only"
 }
 
 /// Python 的 str()：字串原樣，其他型別照 1.x 會顯示的樣子（None、True…）。

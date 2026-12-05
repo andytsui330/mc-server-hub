@@ -1,0 +1,50 @@
+[
+ {
+  "id": 273,
+  "time": "2026-12-01T09:41:35Z",
+  "channel": "STABLE",
+  "commits": [],
+  "downloads": {
+   "server:default": {
+    "name": "paper-26.3-273.jar",
+    "checksums": {
+     "sha256": "2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364"
+    },
+    "size": 55322066,
+    "url": "https://fill-data.papermc.io/v1/objects/2279e4e07120679c8847eee24565b37494b8189b7fd9f33767a3757f2f041364/paper-26.3-273.jar"
+   }
+  }
+ },
+ {
+  "id": 272,
+  "time": "2026-11-30T18:38:48Z",
+  "channel": "STABLE",
+  "commits": [],
+  "downloads": {
+   "server:default": {
+    "name": "paper-26.3-272.jar",
+    "checksums": {
+     "sha256": "39b0e9c5ff7aaf095ae2e55f514036fb3e9ecacc9b980f6aff0fe858702d2d04"
+    },
+    "size": 55322651,
+    "url": "https://fill-data.papermc.io/v1/objects/39b0e9c5ff7aaf095ae2e55f514036fb3e9ecacc9b980f6aff0fe858702d2d04/paper-26.3-272.jar"
+   }
+  }
+ },
+ {
+  "id": 174,
+  "time": "2026-10-11T08:11:34Z",
+  "channel": "BETA",
+  "commits": [],
+  "downloads": {
+   "server:default": {
+    "name": "paper-26.3-174.jar",
+    "checksums": {
+     "sha256": "ab925801c3b7f8fbb98d6fa88a2e9c34687ffe2697199a1c2fa19a98922ed1f9"
+    },
+    "size": 55143345,
+    "url": "https://fill-data.papermc.io/v1/objects/ab925801c3b7f8fbb98d6fa88a2e9c34687ffe2697199a1c2fa19a98922ed1f9/paper-26.3-174.jar"
+   }
+  }
+ }
+]

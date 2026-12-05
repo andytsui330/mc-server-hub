@@ -10,6 +10,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::collections::HashMap;
 
+#[path = "hub/paper_api.rs"] // 明寫路徑：examples/create_parity.rs 以 #[path] 引入本檔時也找得到
+mod paper_api;
+#[path = "hub/plugins_api.rs"]
+mod plugins_api;
+#[path = "hub/voice_api.rs"]
+mod voice_api;
+
 const ACCENTS: [&str; 6] = ["#5cc8ff", "#ff7ab6", "#3ddc97", "#ffb547", "#a98bff", "#ff8a4c"];
 
 struct Job {
@@ -31,6 +38,10 @@ pub struct Hub {
     mod_plans:Mutex<HashMap<String,(String,crate::mods::InstallPlan)>>,
     java_plans:Mutex<HashMap<String,(String,crate::java_install::TemurinRelease)>>,
     java_work:Mutex<Value>,
+    paper:crate::paper::Fill,
+    paper_plans:Mutex<HashMap<String,(std::time::Instant,crate::paper::PaperRelease)>>,
+    plugin_plans:crate::artifact_tx::PlanStore,
+    voice_plans:crate::artifact_tx::PlanStore<voice_api::VoicePlan>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -59,8 +70,17 @@ fn blocked(b: Blocked) -> Value {
 
 impl Hub {
     pub fn new(data_dir: &Path) -> std::io::Result<Arc<Hub>> {
-        let settings = Settings::load(data_dir)?;
-        let servers = settings.data["servers"].as_array().into_iter().flatten().filter(|c| c["id"].is_string()).cloned().map(Server::new).collect();
+        let mut settings = Settings::load(data_dir)?;
+        // 2.0.2 把 Paper 1.21 記成 NeoForge 的舊紀錄：開機自動改正（先備份整份設定）；改不成就維持原樣照常開。
+        let fixed = settings.fix_misrecorded_paper(crate::adopt::misrecorded_paper).unwrap_or_default();
+        let servers: Vec<Server> = settings.data["servers"].as_array().into_iter().flatten().filter(|c| c["id"].is_string()).cloned().map(Server::new).collect();
+        if let (ids, Some(backup)) = &fixed {
+            for (id, old) in ids {
+                if let Some(s) = servers.iter().find(|s| s.id() == *id) {
+                    s.add_log(format!("» 平台：這台之前被記成 {old}，實際是 Paper，已自動改正；原設定備份在 {}", backup.display()));
+                }
+            }
+        }
         Ok(Arc::new(Hub {
             settings: Mutex::new(settings),
             servers: Mutex::new(servers),
@@ -71,6 +91,9 @@ impl Hub {
             operation: Mutex::new(false),
             mod_plans:Mutex::new(HashMap::new()),java_plans:Mutex::new(HashMap::new()),
             java_work:Mutex::new(json!({"busy":false,"text":""})),
+            paper:crate::paper::Fill::default(),paper_plans:Mutex::new(HashMap::new()),
+            plugin_plans:Default::default(),
+            voice_plans:Default::default(),
         }))
     }
 
@@ -133,6 +156,7 @@ impl Hub {
         }
         self.run_backup_schedule(&platform::local_stamp());
         self.run_automation(&platform::local_stamp());
+        self.paper_poll();
     }
 
     pub fn run_automation(&self,stamp:&str){
@@ -147,7 +171,10 @@ impl Hub {
     }
 
     fn mod_target(&self,s:&Server,body:&Value)->crate::Result<crate::mods::Target>{
-        let cfg=s.cfg();let inspected=create::inspect_server(&s.dir());let version=inspected["version"].as_str().filter(|v|!v.is_empty()).or_else(||cfg["version"].as_str().and_then(|v|v.split_whitespace().find(|p|p.contains('.')&&p.chars().all(|c|c.is_ascii_digit()||c=='.'))));
+        let cfg=s.cfg();let inspected=create::inspect_server(&s.dir());
+        // 舊紀錄可能把 Paper 記成 NeoForge（2.0.2）：看資料夾，Paper 一律不給裝模組
+        if inspected["loader"]=="Paper"{return Err(UserError::new("這台實際是 Paper 伺服器，請用插件管理；Forge／NeoForge 模組不能裝進 Paper"));}
+        let version=inspected["version"].as_str().filter(|v|!v.is_empty()).or_else(||cfg["version"].as_str().and_then(|v|v.split_whitespace().find(|p|p.contains('.')&&p.chars().all(|c|c.is_ascii_digit()||c=='.'))));
         let requested=body["minecraft"].as_str().filter(|s|!s.is_empty());if version.zip(requested).is_some_and(|(a,b)|a!=b){return Err(UserError::new("模組遊戲版本與這台伺服器不同，請重新確認"));}let minecraft=version.or(requested).unwrap_or("").to_string();
         let current_loader=cfg["loader"].as_str().filter(|s|!s.is_empty()).map(str::to_ascii_lowercase);let requested_loader=body["loader"].as_str().filter(|s|!s.is_empty()).map(str::to_ascii_lowercase);if current_loader.as_ref().zip(requested_loader.as_ref()).is_some_and(|(a,b)|a!=b){return Err(UserError::new("模組載入器與這台伺服器不同"));}let loader=current_loader.or(requested_loader).unwrap_or_default();
         if !["fabric","forge","neoforge"].contains(&loader.as_str())||minecraft.is_empty(){return Err(UserError::new("請確認 Minecraft 版本與 Fabric／Forge／NeoForge 載入器；原版不能安裝模組"));}
@@ -187,6 +214,7 @@ impl Hub {
         let minute=format!("{}:{}",&stamp[9..11],&stamp[11..13]);if minute.as_str()<time{return;}
         let day=&stamp[..8];
         for s in self.all(){
+            if crate::settings::inventory_only(&s.cfg()){continue;} // 只登記盤點：排程不碰，也不每天留拒絕訊息
             if s.cfg()["backup_last_day"]==day{continue;}
             s.set_cfg("backup_last_day",json!(day));
             if let Err(e)=self.save(){s.set_cfg("backup_last_day",Value::Null);s.add_log(format!("» 平台：排程無法記錄，沒有備份：{e}"));continue;}
@@ -203,6 +231,12 @@ impl Hub {
     }
 
     fn register(&self, dir: &Path, name: &str, version: &str, loader: &str, java_need: Option<u32>, bat: &str) -> Result<Server, String> {
+        self.register_with(dir, name, version, loader, java_need, bat, &Value::Null)
+    }
+
+    /// extra：要跟登記一起第一次寫入的欄位（例如 Paper 來源、接管模式），不留「已登記但缺欄位」的空窗。
+    #[allow(clippy::too_many_arguments)]
+    fn register_with(&self, dir: &Path, name: &str, version: &str, loader: &str, java_need: Option<u32>, bat: &str, extra: &Value) -> Result<Server, String> {
         let s = {
             let mut list = lock(&self.servers);
             let id = loop {
@@ -214,39 +248,96 @@ impl Hub {
             let cfg = json!({"id": id, "name": name, "version": version, "dir": dir.display().to_string(), "bat": bat, "loader": loader,
                              "java_need": java_need, "accent": ACCENTS[list.len() % ACCENTS.len()], "address": "",
                              "stop_wait":self.preferences()["stop_wait"],"auto_backup":self.preferences()["auto_backup"]});
+            let mut cfg = cfg;
+            if let (Some(c), Some(x)) = (cfg.as_object_mut(), extra.as_object()) { c.extend(x.clone()); }
             let s = Server::new(cfg);
             list.push(s.clone());
             s
         };
-        self.save()?;
+        if let Err(e) = self.save() {
+            lock(&self.servers).retain(|x| x.id() != s.id());
+            return Err(e);
+        }
         Ok(s)
     }
 
-    fn add_existing(&self, folder: &Value, name: &Value) -> Value {
-        let folder = folder.as_str().unwrap_or("").trim().trim_matches('"');
+    fn add_dir(body: &Value) -> Option<PathBuf> {
+        let folder = body["dir"].as_str().unwrap_or("").trim().trim_matches('"');
         let d = PathBuf::from(folder);
-        if folder.is_empty() || !d.is_absolute() || !d.is_dir() {
-            return json!({"error": "找不到這個資料夾，請重新選擇"});
+        (!folder.is_empty() && d.is_absolute() && d.is_dir()).then_some(d)
+    }
+
+    fn already_added(&self, d: &Path) -> bool {
+        // 用實際位置比對（結尾斜線、大小寫、連結都算同一個）
+        let key = crate::adopt::same_dir_key(d);
+        self.all().iter().any(|s| crate::adopt::same_dir_key(&s.dir()) == key)
+    }
+
+    /// 加入前唯讀預覽：只讀檔、不寫任何東西。
+    fn adopt_inspect(&self, body: &Value) -> Value {
+        let Some(d) = Self::add_dir(body) else { return json!({"error": "這個位置不是資料夾，請重新選擇"}) };
+        match crate::adopt::inspect(&d, body["entry"].as_str()) {
+            Ok(mut v) => {
+                v["already"] = json!(self.already_added(&d));
+                // 預覽用使用者設定的預設記憶體，跟真的建立時寫入的內容一致
+                if let (Some(e), true) = (v["entry"].as_str().map(String::from), v["launch"]["new_script"].is_object())
+                    && let Ok(t) = crate::adopt::new_script_text(&e, self.default_ram()) { v["launch"]["new_script"]["preview"] = json!(t); }
+                v
+            }
+            Err(e) => user_err(e),
         }
-        let key = |p: &Path| std::path::absolute(p).map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
-        // shortcut: 比對不分大小寫（照 1.x 的 normcase 在 Windows 的行為），Mac 區分大小寫的磁碟極少見, 有人回報再分平台
-        if self.all().iter().any(|s| key(&s.dir()) == key(&d)) {
+    }
+
+    /// 原地接管：後端重新檢查一次（不信畫面送來的結論），來源檔一個位元組都不改；
+    /// 只有使用者另外確認 create_launch 才新增一個獨立啟動檔（不覆蓋）。
+    fn add_existing(&self, body: &Value) -> Value {
+        let Some(d) = Self::add_dir(body) else { return json!({"error": "找不到這個資料夾，請重新選擇"}) };
+        if self.already_added(&d) {
             return json!({"error": "這個資料夾已經在清單裡了"});
         }
-        let Some(bat) = launch::find_bat(&d, platform::OS) else {
+        let entry = body["entry"].as_str().filter(|s| !s.is_empty());
+        let mut v = match crate::adopt::inspect(&d, entry) { Ok(v) => v, Err(e) => return user_err(e) };
+        if v["needs_entry"] == true {
+            return json!({"error": "這個資料夾有多個伺服器 JAR，請先選實際入口"});
+        }
+        if v["launch"]["script"].is_null() && v["entry"].is_null() {
             let script = platform::start_script_name(platform::OS);
             let ext = script.split('.').nth(1).unwrap_or("");
             return json!({"error": format!("這個資料夾裡找不到 {script}（或其他含 java 指令的 {ext} 檔）。沒有伺服器的話，可以改用「建立新伺服器」。")});
-        };
-        let info = create::inspect_server(&d);
-        let (v, l) = (info["version"].as_str().unwrap_or(""), info["loader"].as_str().unwrap_or(""));
-        let label = [v, l].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+        }
+        if body["create_launch"] == true {
+            if v["launch"]["can_create"] != true {
+                return json!({"error": format!("不能建立啟動檔：{}", v["reason"].as_str().filter(|r| !r.is_empty()).unwrap_or("已經有啟動檔"))});
+            }
+            let entry = v["entry"].as_str().unwrap_or_default().to_string();
+            let name = match crate::adopt::create_launch(&d, &entry, self.default_ram()) { Ok(n) => n, Err(e) => return user_err(e) };
+            let written = std::fs::read(d.join(&name)).ok();
+            // 接下來任何一步失敗都把剛建的啟動檔收回（內容沒被別人改過才刪），不留下半套
+            let undo = || if written.is_some() && std::fs::read(d.join(&name)).ok() == written { let _ = std::fs::remove_file(d.join(&name)); };
+            v = match crate::adopt::inspect(&d, Some(&entry)) { Ok(v) => v, Err(e) => { undo(); return user_err(e) } };
+            if v["mode"] != crate::adopt::MANAGED { undo(); return json!({"error": format!("建立啟動檔後仍無法管理：{}", v["reason"].as_str().unwrap_or(""))}); }
+            return match self.register_adopted(&d, body, &v) { Ok(r) => r, Err(e) => { undo(); e } };
+        }
+        self.register_adopted(&d, body, &v).unwrap_or_else(|e| e)
+    }
+
+    fn default_ram(&self) -> u32 {
+        self.preferences()["default_ram"].as_u64().filter(|&n| n > 0).map_or(4, |n| n as u32)
+    }
+
+    /// 版本與類型只用 adopt 從 JAR 內容（或安裝器參數）讀到的結果；讀不到就是「版本未知」，不拿檔名或日誌猜。
+    fn register_adopted(&self, d: &Path, body: &Value, v: &Value) -> Result<Value, Value> {
+        let bat = v["launch"]["script"].as_str().map(String::from).unwrap_or_else(|| platform::start_script_name(platform::OS).to_string());
+        let (mc, l) = (v["minecraft"].as_str().unwrap_or(""), v["loader"].as_str().unwrap_or(""));
+        let label = [mc, l].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
         let label = if label.is_empty() { "版本未知".to_string() } else { label };
-        let name: String = name.as_str().unwrap_or("").trim().chars().take(40).collect();
+        let name: String = body["name"].as_str().unwrap_or("").trim().chars().take(40).collect();
         let name = if name.is_empty() { d.file_name().map(|n| n.to_string_lossy().chars().take(40).collect()).unwrap_or_default() } else { name };
-        match self.register(&d, &name, &label, l, None, &bat) {
-            Ok(s) => json!({"ok": true, "id": s.id()}),
-            Err(e) => json!({"error": e}),
+        let java_need = v["java_min"].as_u64().map(|n| n as u32);
+        let adopt = json!({"adopt": {"mode": v["mode"], "entry": v["entry"], "canonical_root": v["canonical_root"], "reason": v["reason"]}});
+        match self.register_with(d, &name, &label, l, java_need, &bat, &adopt) {
+            Ok(s) => Ok(json!({"ok": true, "id": s.id(), "mode": v["mode"]})),
+            Err(e) => Err(json!({"error": e})),
         }
     }
 
@@ -269,6 +360,7 @@ impl Hub {
             if let Some(obj)=raw.as_object(){for(k,value)in obj{if current.get(k).is_none(){current[k]=value.clone();}}}
             let prefs = crate::settings::clean_preferences(&current, v)?;
             if prefs["auto_start"].as_array().unwrap().iter().any(|id| self.find(id).is_none()) { return Err(UserError::new("自動開機清單有不存在的伺服器")); }
+            if prefs["auto_start"].as_array().unwrap().iter().any(|id| self.find(id).is_some_and(|s| crate::settings::inventory_only(&s.cfg()))) { return Err(UserError::new("「只登記盤點」的伺服器不能設成自動開機")); }
             changes.insert("preferences".into(), prefs);
         }
         if let Some(v) = body.get("custom_commands") {
@@ -391,6 +483,7 @@ impl Hub {
         for (field,key) in [("ram_gb","default_ram"),("parent","server_dir"),("java_path","java_path")] {
             if req.get(field).is_none() { req[field]=prefs[key].clone(); }
         }
+        if req["loader"]=="paper" { return self.start_paper_create(&req, Box::new(|url, dest, sum, size, progress| net::download_from(url, dest, Some(sum), Some(size), progress, &net::Source::Paper))); }
         if req["java_path"].as_str()==Some(""){let found:Vec<_>=crate::java_install::installed_java(&self.data_dir,8).into_iter().filter(|(m,p)|java::java_major(p)==Some(*m)).collect();if !found.is_empty()&&let Ok(status)=self.catalog.java_status(req["version"].as_str().unwrap_or(""),&found)&&status["ok"]==true{req["java_path"]=status["path"].clone();}}
         let mut job = lock(&self.job);
         if job.as_ref().is_some_and(|j| j.state == "running") {
@@ -442,7 +535,7 @@ impl Hub {
     /// 畫面呼叫後端的唯一入口：路徑與回傳格式照 1.x 的 /api/…。
     pub fn call(self: &Arc<Self>, path: &str, body: &Value) -> Value {
         // 與 begin_update 共用一把鎖：更新前檢查與開服不會交錯。
-        let mutation = matches!(path, "/api/start"|"/api/stop"|"/api/force"|"/api/cmd"|"/api/create"|"/api/add"|"/api/remove"|"/api/backup"|"/api/restore"|"/api/reset-settings"|"/api/server-settings"|"/api/players/action"|"/api/eula"|"/api/mods/apply"|"/api/java/install"|"/api/automation"|"/api/automation/cancel") || (path=="/api/settings" || path=="/api/properties") && body.as_object().is_some_and(|o| o.contains_key("values")||path=="/api/settings"&&!o.is_empty());
+        let mutation = matches!(path, "/api/start"|"/api/stop"|"/api/force"|"/api/cmd"|"/api/create"|"/api/add"|"/api/remove"|"/api/backup"|"/api/restore"|"/api/reset-settings"|"/api/server-settings"|"/api/players/action"|"/api/eula"|"/api/mods/apply"|"/api/plugins/apply"|"/api/voice/apply"|"/api/voice/report"|"/api/voice/test_id"|"/api/java/install"|"/api/automation"|"/api/automation/cancel") || (path=="/api/settings" || path=="/api/properties") && body.as_object().is_some_and(|o| o.contains_key("values")||path=="/api/settings"&&!o.is_empty());
         let guard = mutation.then(|| lock(&self.operation));
         if guard.as_ref().is_some_and(|g| **g) { return json!({"error":"平台正在更新，完成前不能變更設定或開服"}); }
         if mutation&&lock(&self.java_work)["busy"]==true&&!matches!(path,"/api/stop"|"/api/force"|"/api/cmd"|"/api/automation/cancel"){return json!({"error":"平台正在安裝 Java，請等完成再變更或開服"});}
@@ -475,7 +568,9 @@ impl Hub {
                 if prefs["java_path"].as_str().is_none_or(str::is_empty){found.extend(crate::java_install::installed_java(&self.data_dir,8).into_iter().filter(|(m,p)|java::java_major(p)==Some(*m)));}
                 self.catalog.java_status(body["version"].as_str().unwrap_or(""), &found).unwrap_or_else(user_err)
             }
-            "/api/add" => self.add_existing(&body["dir"], &body["name"]),
+            "/api/paper/catalog" => self.paper_catalog(body),
+            "/api/adopt/inspect" => self.adopt_inspect(body),
+            "/api/add" => self.add_existing(body),
             "/api/create" => reply(self.start_create(body)),
             _ => {
                 let Some(s) = self.find(&body["id"]) else { return json!({"error": "找不到這台伺服器"}) };
@@ -485,6 +580,9 @@ impl Hub {
     }
 
     fn call_server(&self, s: &Server, path: &str, body: &Value) -> Value {
+        if crate::settings::inventory_only(&s.cfg()) && inventory_blocked(path, body) {
+            return json!({"error": crate::settings::INVENTORY_ONLY_MSG});
+        }
         match path {
             "/api/automation" if body.get("policy").is_none()=>json!({"policy":crate::automation::Policy::parse(&s.cfg()["automation"]).unwrap_or_default().to_json()}),
             "/api/automation"=>{let p=match crate::automation::Policy::parse(&body["policy"]){Ok(p)=>p,Err(e)=>return user_err(e)};let old=s.cfg()["automation"].clone();s.set_cfg("automation",p.to_json());if let Err(e)=self.save(){s.set_cfg("automation",old);return json!({"error":e});}
@@ -502,6 +600,7 @@ impl Hub {
             "/api/mods/apply"=>{
                 if body["confirm"]!=true{return json!({"error":"請先確認模組變更清單"});}
                 let plan={let plans=lock(&self.mod_plans);match plans.get(&s.id()){Some((token,plan))if body["token"]==*token=>plan.clone(),_=>return json!({"error":"變更清單已失效，請重新檢查"})}};
+                if let Err(e)=crate::artifact_tx::ensure_safe(&s.dir()){return user_err(e);}
                 if let Err(e)=s.begin_maintenance(){return json!({"error":e});}lock(&self.mod_plans).remove(&s.id());let me=s.clone();std::thread::spawn(move||{let r=crate::mods::apply_plan(&me.dir(),&plan,|url,path,hash,size|{me.maintenance_progress("正在下載並核對模組…");net::download_from(url,path,Some(hash),Some(size),&mut |_|{},&net::Source::Modrinth)});me.finish_maintenance(r);});json!({"ok":true})
             },
             "/api/preflight" => {s.set_runtime_java(self.managed_java(s));let cfg=s.cfg();let need=cfg["java_need"].as_u64().map(|n|n as u32).or_else(||create::inspect_server(&s.dir())["java"].as_u64().map(|n|n as u32));s.preflight_report(need)},
@@ -531,6 +630,8 @@ impl Hub {
                 };
                 self.apply_backup_policy(s);
                 let target = if sub=="backups"{s.backup_root()}else{s.dir().join(sub)};
+                // 伺服器資料夾本身不存在就不要憑空建一個（可能被搬走或刪掉了）
+                if sub.is_empty() && !target.is_dir() { return json!({"error": "找不到伺服器資料夾，可能被搬走或刪掉了"}); }
                 reply(std::fs::create_dir_all(&target).and_then(|_| platform::open_path(&target)).map_err(|e| format!("打不開資料夾：{e}")))
             }
             "/api/run" => self.run_command(s, body),
@@ -551,6 +652,8 @@ impl Hub {
                 }
                 reply(r)
             }
+            p if p.starts_with("/api/plugins/") => self.plugins_api(s, p, body),
+            p if p.starts_with("/api/voice/") => self.voice_api(s, p, body),
             "/api/address" => {
                 let a: String = crate::settings::py_str(body.get("address")).trim().chars().take(200).collect();
                 s.set_cfg("address", json!(a));
@@ -558,6 +661,22 @@ impl Hub {
             }
             _ => json!({"error": "not found"}),
         }
+    }
+}
+
+/// 只登記盤點的伺服器：開關機、主控台與任何會寫入伺服器資料夾的操作都擋下（讀取照常）。
+fn inventory_blocked(path: &str, body: &Value) -> bool {
+    let has = |k: &str| body.get(k).is_some_and(|v| !v.is_null());
+    match path {
+        "/api/start" | "/api/stop" | "/api/force" | "/api/cmd" | "/api/run" | "/api/backup" | "/api/restore" | "/api/eula" | "/api/preflight"
+        | "/api/players/action" | "/api/mods/apply" | "/api/mods/plan" | "/api/mods/update-plan" => true,
+        "/api/plugins/apply" | "/api/plugins/plan" | "/api/plugins/update-plan" | "/api/plugins/import-plan" | "/api/plugins/action-plan" => true,
+        "/api/voice/plan" | "/api/voice/apply" => true,
+        "/api/automation" => has("policy"),
+        "/api/properties" => has("values"),
+        "/api/server-settings" => has("ram_gb") || has("auto_backup"),
+        "/api/open" => body["what"].as_str().is_some_and(|w| !w.is_empty()),
+        _ => false,
     }
 }
 

@@ -1,10 +1,11 @@
-//! 建服：原版／Fabric／Forge／NeoForge 的版本挑選、下載與安裝；加入現有資料夾時判斷版本與類型。
+//! 建服：原版／Paper／Fabric／Forge／NeoForge 的版本挑選、下載與安裝；加入現有資料夾時判斷版本與類型。
 //! 對應 1.x 的 forge_pick、neoforge_pick、loader_choice、install_modloader、inspect_server、Hub._create。
 //! 平台本體（同時只准建一台、登記到設定檔、第一次開機）在接 Tauri 外殼時做（第 5 步）。
 use crate::commands::mc_tuple;
 use crate::jar::Jar;
 use crate::net::{self, Checksum};
-use crate::server::{launch, sys};
+use crate::paper::{self, PaperRelease};
+use crate::server::{launch, sys, Server};
 use crate::{fs_safe, java, platform, Result, UserError};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -178,14 +179,17 @@ pub fn inspect_server(d: &Path) -> Value {
         java_v = json!(version.as_str().and_then(java::java_for_mc));
     }
     let names = jars_in(d).iter().map(|p| p.file_name().unwrap().to_string_lossy().to_lowercase()).collect::<Vec<_>>().join(" ");
+    // Paper 1.21 起資料夾自帶 libraries/net/neoforged/ 底下的改名工具（不是 NeoForge 本體），
+    // 所以 Paper 的證據（JAR 檔名、Paper 才寫的 version_history.json）排在 libraries 推測前面，
+    // 而且 NeoForge／Forge 只認本體資料夾，和 modloader_version 看同一個位置。
     let loader = if names.contains("fabric") || d.join(".fabric").is_dir() {
         "Fabric"
-    } else if d.join("libraries/net/neoforged").is_dir() {
-        "NeoForge"
-    } else if d.join("libraries/net/minecraftforge").is_dir() {
-        "Forge"
-    } else if names.contains("paper") {
+    } else if names.contains("paper") || d.join("version_history.json").is_file() {
         "Paper"
+    } else if d.join("libraries/net/neoforged/neoforge").is_dir() {
+        "NeoForge"
+    } else if d.join("libraries/net/minecraftforge/forge").is_dir() {
+        "Forge"
     } else {
         ""
     };
@@ -299,6 +303,10 @@ pub struct Plan {
     pub parent: PathBuf,
     pub target: PathBuf,
     pub java_path: Option<PathBuf>,
+    /// Paper：由後端依版本代號查到並鎖定的 build（前端不能直接送）。
+    pub paper: Option<PaperRelease>,
+    /// Paper：使用者已在畫面上確認要用的 Java。
+    pub java_confirmed: bool,
 }
 
 /// 檢查建服需求（1.x 的 start_create 前半）；不合格回白話原因。
@@ -311,7 +319,11 @@ pub fn plan(req: &Value) -> std::result::Result<Plan, String> {
     if let Some(e) = fs_safe::check_folder_name(&name) {
         return Err(e.into());
     }
-    let loader = ["vanilla", "fabric", "forge", "neoforge"].into_iter().find(|l| req["loader"] == *l).ok_or("類型只能選原版、Fabric、Forge 或 NeoForge")?;
+    let loader = ["vanilla", "paper", "fabric", "forge", "neoforge"].into_iter().find(|l| req["loader"] == *l).ok_or("類型只能選原版、Paper、Fabric、Forge 或 NeoForge")?;
+    let java_confirmed = req["java_confirmed"] == json!(true);
+    if loader == "paper" && !java_confirmed {
+        return Err("要先確認這台 Paper 伺服器要用的 Java（畫面會顯示需要的版本）才能建立".into());
+    }
     let ram = match &req["ram_gb"] {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f.trunc() as i64)),
         Value::String(s) => s.trim().parse::<i64>().ok(),
@@ -335,7 +347,7 @@ pub fn plan(req: &Value) -> std::result::Result<Plan, String> {
     let version = req["version"].as_str().unwrap_or("").to_string();
     let java_path = req["java_path"].as_str().filter(|p| !p.is_empty()).map(PathBuf::from);
     if java_path.as_ref().is_some_and(|p| !p.is_absolute() || !p.is_file()) { return Err("Java 路徑不存在".into()); }
-    Ok(Plan { name, version, loader, ram: ram as u32, parent, target, java_path })
+    Ok(Plan { name, version, loader, ram: ram as u32, parent, target, java_path, paper: None, java_confirmed })
 }
 
 /// 建服過程給畫面看的進度。
@@ -355,6 +367,8 @@ pub struct Made {
     pub java_need: u32,
     pub bat: &'static str,
     pub port: u16,
+    /// Paper：鎖定的版本、build、來源網址、SHA-256、大小與最低 Java（存進平台紀錄）。
+    pub paper: Option<Value>,
 }
 
 /// 官方版本清單（10 分鐘內共用）。
@@ -471,6 +485,13 @@ fn create_inner(plan: &Plan, cat: &Catalog, job: &Mutex<Progress>, log_dir: &Pat
     let io_err = |e: io::Error| UserError::new(format!("建立失敗：連不上官方網站或資料寫不進去（{e}）。請確認網路後再試一次。"));
     let bar = |label: &'static str| move |f: f64| set(label, Some((f * 100.0).round() as u32));
     let (version, target) = (plan.version.as_str(), plan.target.as_path());
+    if plan.loader == "paper" {
+        // 只用使用者確認的那支 Java，不自動換一支
+        let found = plan.java_path.as_ref().and_then(|p| java::java_major(p).map(|v| vec![(v, p.clone())])).unwrap_or_default();
+        return create_paper_with(plan, job, used_ports, &found, |url, dest, sum, size, progress| {
+            net::download_from(url, dest, Some(sum), Some(size), progress, &net::Source::Paper)
+        });
+    }
     set("讀取官方版本資料…", None);
     let meta = cat.version_meta(version)?;
     let need = java_need(&meta, version);
@@ -555,7 +576,119 @@ fn create_inner(plan: &Plan, cat: &Catalog, job: &Mutex<Progress>, log_dir: &Pat
     }
     fs::write(target.join("server.properties"), format!("server-port={port}\n")).map_err(io_err)?;
     launch::write_eula(target).map_err(io_err)?;
-    Ok(Made { label, loader, java_need: need, bat, port })
+    Ok(Made { label, loader, java_need: need, bat, port, paper: None })
+}
+
+/// Paper：下載後端鎖定的 build（核對大小與 SHA-256），寫啟動檔、server.properties 與 EULA；不預裝插件。
+/// Java 不夠就不下載、不建資料夾；失敗時只清掉這次新建的資料夾。重試請傳同一份 plan.paper（同 build／SHA）。
+pub fn create_paper_with(
+    plan: &Plan,
+    job: &Mutex<Progress>,
+    used_ports: &[u16],
+    found: &[(u32, PathBuf)],
+    download: impl FnOnce(&str, &Path, &Checksum, u64, &mut dyn FnMut(f64)) -> Result<()>,
+) -> Result<Made> {
+    if plan.loader != "paper" {
+        return Err(UserError::new("這個流程只建立 Paper 伺服器"));
+    }
+    let release = plan.paper.as_ref().ok_or_else(|| UserError::new("Paper 版本資訊已失效，請回到上一步重新選擇版本"))?;
+    if release.minecraft != plan.version {
+        return Err(UserError::new("Paper 版本和選的遊戲版本不同，請重新選擇版本"));
+    }
+    paper::check_release(release)?;
+    let need = release.java_min;
+    let Some((_, java)) = java::best_java(Some(need), found) else {
+        return Err(UserError {
+            msg: format!("Paper {} 需要 Java {need} 以上，電腦上沒有找到。請先用畫面上的「下載 Java」安裝，或選擇已安裝的 Java，再建立一次。", release.minecraft),
+            help_url: Some(help_url(need)),
+        });
+    };
+    let made = !plan.target.exists();
+    let r = paper_inner(plan, release, &java, job, used_ports, download);
+    if r.is_err() && made {
+        let _ = fs::remove_dir_all(&plan.target);
+    }
+    r
+}
+
+fn paper_inner(
+    plan: &Plan,
+    release: &PaperRelease,
+    java: &Path,
+    job: &Mutex<Progress>,
+    used_ports: &[u16],
+    download: impl FnOnce(&str, &Path, &Checksum, u64, &mut dyn FnMut(f64)) -> Result<()>,
+) -> Result<Made> {
+    let set = |msg: &str, pct: Option<u32>| {
+        let mut j = job.lock().unwrap_or_else(|e| e.into_inner());
+        (j.msg, j.pct) = (msg.to_string(), pct);
+    };
+    let io_err = |e: io::Error| UserError::new(format!("建立失敗：資料寫不進去（{e}）。"));
+    let target = plan.target.as_path();
+    fs::create_dir_all(&plan.parent).map_err(io_err)?;
+    if sys::disk_free(&plan.parent).is_some_and(|b| b < 2 << 30) {
+        return Err(UserError::new("硬碟空間不足 2 GB，請換一個位置。"));
+    }
+    fs::create_dir_all(target).map_err(io_err)?;
+    let jar = release.jar_name();
+    let label = format!("下載 Paper {} build {}（PaperMC 官方，核對 SHA-256）…", release.minecraft, release.build);
+    set(&label, None);
+    paper::download_with(release, &target.join(&jar), &mut |f| set(&label, Some((f * 100.0).round() as u32)), download)?;
+    set("寫入設定…", None);
+    let port = free_port(used_ports);
+    let bat = platform::write_start_script(target, &java.display().to_string(), &format!("-Xms1G -Xmx{}G -jar {jar} nogui", plan.ram))?;
+    fs::write(target.join("server.properties"), format!("server-port={port}\n")).map_err(io_err)?;
+    launch::write_eula(target).map_err(io_err)?;
+    Ok(Made { label: format!("{} · Paper", release.minecraft), loader: "Paper", java_need: release.java_min, bat, port, paper: Some(release.to_json()) })
+}
+
+/// 第一次開機的結果：真的看到 Ready（Done 訊息或狀態查詢有回應），或在那之前就結束／逾時。
+#[derive(Debug, PartialEq)]
+pub enum FirstStart {
+    Ready,
+    NotReady(String),
+}
+
+/// 等第一次開機到 Ready。JAR 下載完成不等於可玩；程序在 Ready 前結束或逾時都算沒有建立完成。
+pub fn wait_first_ready(s: &Server, poll: Duration, timeout: Duration) -> FirstStart {
+    let end = Instant::now() + timeout;
+    loop {
+        if s.saw_ready() || s.snapshot()["state"] == "running" {
+            return FirstStart::Ready;
+        }
+        if !s.alive() {
+            // 讓讀取主控台的執行緒收完最後幾行再判斷
+            let settle = Instant::now() + Duration::from_secs(5);
+            while s.snapshot()["state"] != "stopped" && Instant::now() < settle {
+                std::thread::sleep(poll);
+            }
+            if s.saw_ready() {
+                return FirstStart::Ready;
+            }
+            return FirstStart::NotReady(first_start_failure(s, false));
+        }
+        if Instant::now() > end {
+            return FirstStart::NotReady(first_start_failure(s, true));
+        }
+        s.poll_status();
+        std::thread::sleep(poll);
+    }
+}
+
+fn first_start_failure(s: &Server, still_running: bool) -> String {
+    let lines: Vec<String> = s.logs_since(0).1.into_iter().map(|l| l.1).collect();
+    let text = lines[lines.len().saturating_sub(300)..].join("\n");
+    let head = "Paper 檔已下載並核對 SHA-256，但第一次開機沒有完成";
+    let tail = "伺服器已加入清單，但還沒標記為建立完成；修好後直接按開機即可，不用重建。";
+    static NET: LazyLock<Regex> = LazyLock::new(|| re(r"UnknownHostException|ConnectException|SocketTimeoutException|SSLHandshakeException|NoRouteToHostException|Failed to download"));
+    if text.contains("Downloading mojang") && NET.is_match(&text) {
+        return format!("{head}：Paper 第一次開機要另外從 Mojang 官方下載原版遊戲檔（Paperclip），這一步下載失敗了（網路中斷，或被 DNS／防火牆擋下）。平台的下載白名單只管平台自己的下載，管不到 Java 程序自己的連線。{tail}");
+    }
+    if still_running {
+        return format!("{head}：等很久還沒開好（第一次開機 Paper 會另外下載原版遊戲檔並產生世界）。請看主控台最後幾行，必要時先關機。{tail}");
+    }
+    let problem = s.snapshot()["problem"].as_str().map(str::to_string).unwrap_or_else(|| "程序在開好之前就結束了".into());
+    format!("{head}：{problem}（第一次開機 Paper 也會另外下載原版遊戲檔，失敗時請看主控台最後幾行。）{tail}")
 }
 
 #[cfg(test)]
@@ -576,6 +709,28 @@ mod tests {
         }
         assert_eq!(modloader_version(&d), Some(("1.21.1".into(), "NeoForge")));
         assert_eq!(inspect_server(&d)["java"], 21);
+    }
+
+    /// Mac 驗收實測：Paper 1.21.11 自帶 libraries/net/neoforged/AutoRenamingTool 等工具，不能判成 NeoForge。
+    #[test]
+    fn paper_with_neoforged_tools_is_paper() {
+        let d = temp("inspect-paper-neotools");
+        for t in ["AutoRenamingTool/2.0.3", "installertools/2.1.2", "javadoctor/2.0.4", "srgutils/1.0.0"] {
+            fs::create_dir_all(d.join("libraries/net/neoforged").join(t)).unwrap();
+        }
+        write_zip(&d.join("paper-1.21.11-55.jar"), &[("version.json", br#"{"id": "1.21.11", "java_version": 21}"#, false)]);
+        assert_eq!(modloader_version(&d), None);
+        assert_eq!(inspect_server(&d), json!({"version": "1.21.11", "java": 21, "loader": "Paper"}));
+        // 改過檔名的 Paper（server.jar）靠 Paper 才寫的 version_history.json 認
+        fs::rename(d.join("paper-1.21.11-55.jar"), d.join("server.jar")).unwrap();
+        assert_eq!(inspect_server(&d)["loader"], "");
+        fs::write(d.join("version_history.json"), br#"{"currentVersion":"1.21.11-55-abc (MC: 1.21.11)"}"#).unwrap();
+        assert_eq!(inspect_server(&d)["loader"], "Paper");
+        // 只有工具沒有本體、也沒有 Paper 證據：不猜 NeoForge
+        let d = temp("inspect-neotools-only");
+        fs::create_dir_all(d.join("libraries/net/neoforged/AutoRenamingTool/2.0.3")).unwrap();
+        fs::create_dir_all(d.join("libraries/net/minecraftforge/srgutils/0.4.3")).unwrap();
+        assert_eq!(inspect_server(&d)["loader"], "");
     }
 
     #[test]
@@ -605,7 +760,7 @@ mod tests {
             plan(&r).unwrap_err()
         };
         assert!(with("eula", json!("true")).contains("EULA"), "只認使用者本人勾的 true");
-        assert_eq!(with("loader", json!("paper")), "類型只能選原版、Fabric、Forge 或 NeoForge");
+        assert_eq!(with("loader", json!("spigot")), "類型只能選原版、Paper、Fabric、Forge 或 NeoForge");
         assert_eq!(with("ram_gb", json!(65)), "記憶體要在 1 到 64 GB 之間");
         assert_eq!(with("ram_gb", json!("四")), "記憶體要選一個數字");
         assert_eq!(with("parent", json!("相對路徑")), "存放位置要選一個完整的資料夾路徑");

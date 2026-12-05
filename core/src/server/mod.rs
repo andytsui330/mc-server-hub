@@ -85,6 +85,8 @@ struct State {
     saw_done: bool,
     log: VecDeque<(u64, String)>,
     seq: u64,
+    /// 這次開機那行「» 平台：開機中」的序號（語音證據用來辨識同一次開機，紀錄被擠出緩衝也不會變）。
+    boot_seq: u64,
     mem_hist: VecDeque<u64>,
     child: Option<Child>,
     stdin: Option<ChildStdin>,
@@ -156,7 +158,7 @@ impl Server {
         Server {
             inner: Arc::new(Mutex::new(State {
                 cfg, dir, port, phase: Phase::Stopped, launch: None, problem: None, started_at: None, stop_sent_at: None,
-                ping: None, external: false, saw_done: false, log: VecDeque::new(), seq: 0, mem_hist: VecDeque::new(),
+                ping: None, external: false, saw_done: false, log: VecDeque::new(), seq: 0, boot_seq: 0, mem_hist: VecDeque::new(),
                 child: None, stdin: None, backup_busy: false, backup_info: Value::Null,backup_root:None,backup_keep:10,
                 maintenance_busy:false,maintenance_info:Value::Null,automation:Default::default(),automation_epoch:Instant::now(),runtime_java:None,
             })),
@@ -178,6 +180,11 @@ impl Server {
     pub fn alive(&self) -> bool {
         self.st().alive()
     }
+
+    /// 這次開機看過伺服器的 Done（Ready）訊息；程序結束後仍保留到下一次開機。
+    pub fn saw_ready(&self) -> bool { self.st().saw_done }
+    /// 這次平台開機的序號（0＝這次執行平台還沒開過這台）。
+    pub fn boot_seq(&self) -> u64 { self.st().boot_seq }
 
     /// 設定檔裡這台的那一筆（平台存檔時整份寫回）。
     pub fn cfg(&self) -> Value {
@@ -238,6 +245,7 @@ impl Server {
     fn preflight(&self, dir: &Path, bat: &str, need: Option<u32>, port: u16) -> Result<Launch, Blocked> {
         crate::backup::ensure_restore_safe(dir).map_err(Blocked::Error)?;
         crate::mods::ensure_safe(dir).map_err(Blocked::Error)?;
+        crate::artifact_tx::ensure_safe(dir).map_err(Blocked::Error)?;
         let script = platform::start_script_name(platform::OS);
         let mut launch = launch::parse_launch(dir, bat)
             .map_err(|_| format!("在「{}」找不到 {bat}。資料夾可能被移動或刪除了，請從清單移除後重新加入。", dir.display()))?;
@@ -278,6 +286,27 @@ impl Server {
         Ok(launch)
     }
 
+    /// 2.1.0：插件安裝／更新後第一次開機前，停服中先快照本機 plugins 與設定（期間占用維護狀態）；快照失敗就不開機。
+    fn plugin_checkpoint(&self, dir: &Path) -> Result<(), Blocked> {
+        if !crate::plugins::needs_checkpoint(dir).map_err(Blocked::Error)? {
+            return Ok(());
+        }
+        {
+            let mut st = self.st();
+            if st.alive()||st.external||st.backup_busy||st.maintenance_busy {return Err("伺服器狀態已改變，請等目前操作結束再開機".to_string().into());}
+            (st.maintenance_busy, st.maintenance_info) = (true, json!({"busy":true,"text":"開機前建立插件資料快照…"}));
+        }
+        let r = crate::plugins::start_checkpoint(dir);
+        let mut st = self.st();
+        st.maintenance_busy = false;
+        let (ok, text) = match &r { Ok(v) => (true, v.as_ref().and_then(|v| v["text"].as_str()).unwrap_or("").to_string()), Err(e) => (false, e.msg.clone()) };
+        if !text.is_empty() {
+            st.maintenance_info = json!({"busy":false,"ok":ok,"text":text});
+            st.add_log(format!("» 平台：{text}"));
+        }
+        r.map(|_| ()).map_err(Blocked::Error)
+    }
+
     pub fn preflight_report(&self,need:Option<u32>)->Value {
         let cfg=self.cfg();let dir=self.dir();let port=launch::read_port(&dir,self.port());
         let result=self.preflight(&dir,cfg["bat"].as_str().unwrap_or("start.bat"),need,port);
@@ -303,14 +332,23 @@ impl Server {
             if st.external {
                 return Err(format!("連接埠 {} 已經有伺服器在跑（不是從平台開的），請先在那邊關掉", st.port).into());
             }
+            if crate::settings::inventory_only(&st.cfg) {
+                return Err(crate::settings::INVENTORY_ONLY_MSG.to_string().into());
+            }
             st.port = launch::read_port(&st.dir.clone(), st.port);
             (st.dir.clone(), st.cfg["bat"].as_str().unwrap_or("start.bat").to_string(), st.port)
         };
+        // 不能只看遊戲埠：外部程序可能改了埠或還在載入，世界的 session.lock 被鎖就代表有人在用（在狀態鎖外讀檔）
+        if let Some(w) = crate::adopt::world_in_use(&dir) {
+            return Err(format!("另一個程式正在使用世界「{w}」（session.lock 被鎖住），請先關掉它再開機").into());
+        }
         let launch = self.preflight(&dir, &bat, java_need, port)?;
+        self.plugin_checkpoint(&dir)?;
         let mut st = self.st();
         if st.alive()||st.external||st.backup_busy||st.maintenance_busy {return Err("伺服器狀態已改變，請等目前操作結束再開機".to_string().into());}
         (st.problem, st.saw_done) = (None, false);
         st.add_log(format!("» 平台：開機中…（{}）", launch.cmd));
+        st.boot_seq = st.seq;
         if launch.mode == Mode::Script {
             st.add_log(format!("» 平台：這份 {} 寫法比較複雜，平台直接執行它", platform::start_script_name(platform::OS)));
         }
@@ -390,8 +428,12 @@ impl Server {
 
     /// 在背景備份世界；進度與結果看 snapshot 的 backup_busy／backup。
     pub fn backup(&self) -> Result<(), String> {
+        self.world_free("備份")?;
         {
             let mut st = self.st();
+            if crate::settings::inventory_only(&st.cfg) {
+                return Err(crate::settings::INVENTORY_ONLY_MSG.into());
+            }
             st.refresh_port();
             if st.alive() || st.external || !launch::port_free(st.port) {
                 return Err("伺服器開著不能備份，請先關機".into());
@@ -399,6 +441,7 @@ impl Server {
             if st.backup_busy||st.maintenance_busy||st.automation.pending() {
                 return Err("已經在備份了".into());
             }
+            crate::artifact_tx::ensure_safe(&st.dir.clone()).map_err(|e| e.msg)?;
             (st.backup_busy, st.backup_info) = (true, json!({"ok": null, "text": "備份中…"}));
         }
         self.launch_backup();Ok(())
@@ -415,8 +458,19 @@ impl Server {
         });
     }
 
+    /// 平台自己沒在用這個世界時，確認也沒有別的程式鎖著 session.lock（在狀態鎖外讀檔；平台自己開著就交給後面的檢查說明）。
+    fn world_free(&self, what: &str) -> Result<(), String> {
+        let (skip, dir) = {let mut st = self.st(); (crate::settings::inventory_only(&st.cfg) || st.alive() || st.external, st.dir.clone())};
+        match crate::adopt::world_in_use(&dir) {
+            Some(w) if !skip => Err(format!("另一個程式正在使用世界「{w}」，請先關掉它再{what}")),
+            _ => Ok(()),
+        }
+    }
+
     pub fn restore(&self,name:&str)->Result<(),String>{
-        let (dir,root)={let mut st=self.st();st.refresh_port();if st.alive()||st.external||st.backup_busy||st.maintenance_busy||st.automation.pending()||!launch::port_free(st.port){return Err("請先關機、取消待重開，並等備份／還原／下載完成".into());}st.backup_busy=true;st.backup_info=json!({"ok":null,"text":"正在建立還原前快照並還原…"});(st.dir.clone(),st.backup_root.clone().unwrap_or_else(||st.dir.join("backups")))};
+        self.world_free("還原")?;
+        let (dir,root)={let mut st=self.st();if crate::settings::inventory_only(&st.cfg){return Err(crate::settings::INVENTORY_ONLY_MSG.into());}
+            st.refresh_port();if st.alive()||st.external||st.backup_busy||st.maintenance_busy||st.automation.pending()||!launch::port_free(st.port){return Err("請先關機、取消待重開，並等備份／還原／下載完成".into());}crate::artifact_tx::ensure_safe(&st.dir.clone()).map_err(|e| e.msg)?;st.backup_busy=true;st.backup_info=json!({"ok":null,"text":"正在建立還原前快照並還原…"});(st.dir.clone(),st.backup_root.clone().unwrap_or_else(||st.dir.join("backups")))};
         let me=self.clone();let name=name.to_string();std::thread::spawn(move||{let info=crate::backup::restore_world(&dir,&root,&name).unwrap_or_else(|e|json!({"ok":false,"text":format!("還原失敗：{e}")}));let mut st=me.st();st.add_log(format!("» 平台：{}",info["text"].as_str().unwrap_or_default()));st.backup_info=info;st.backup_busy=false;});Ok(())
     }
 
@@ -575,14 +629,14 @@ impl Server {
                 "accent": get("accent").unwrap_or("#7c9cff"), "address": get("address").unwrap_or(""),
                 "icon": get("icon").filter(|i| ICON_IDS.contains(i)), "color": get("color").filter(|c| ICON_COLORS.contains(c)),
                 "port": st.port, "state": if st.external { "external" } else { st.phase.as_str() },
-                "dir": st.dir.display().to_string(), "problem": st.problem, "backup": st.backup_info, "backup_busy": st.backup_busy,"backup_schedule_note":cfg["backup_schedule_note"],
+                "dir": st.dir.display().to_string(), "problem": st.problem.clone().or_else(|| crate::settings::inventory_only(&cfg).then(|| format!("只登記盤點：平台不會開關機、備份或寫入這個資料夾。原因：{}", cfg["adopt"]["reason"].as_str().filter(|r| !r.is_empty()).unwrap_or("加入時判斷不能安全管理")))).or_else(|| (cfg["established"] == json!(false) && !alive).then(|| "Paper 第一次開機還沒完成：按「開機」讓它完成第一次開機（會先下載原版遊戲檔，再產生世界）".to_string())), "backup": st.backup_info, "backup_busy": st.backup_busy,"backup_schedule_note":cfg["backup_schedule_note"],
                 "maintenance":st.maintenance_info,"automation":crate::automation::Policy::parse(&cfg["automation"]).unwrap_or_default().to_json(),"automation_note":st.automation.note,"restart_attempts":st.automation.attempts,"restart_pending":st.automation.pending(),
                 "loader":get("loader"),"modded": get("loader") == Some("Fabric") || version.contains("Fabric") || st.dir.join("mods").is_dir(),
                 "online": if st.ping.is_some() { players.get("online").cloned().unwrap_or(Value::Null) } else { Value::Null },
                 "max": players.get("max"), "names": names, "xmx_mb": xmx,
                 "mem_hist": if alive { st.mem_hist.iter().copied().collect() } else { vec![] },
                 "uptime_s": st.started_at.filter(|_| alive).map(|t| t.elapsed().as_secs()),
-                "can_force": Self::can_force(&st),
+                "can_force": Self::can_force(&st), "adopt": cfg.get("adopt").cloned(),
                 "force_wait_s": st.cfg["stop_wait"].as_u64().unwrap_or(STOP_GRACE.as_secs()).clamp(120,600),
                 "stopping_s": st.stop_sent_at.filter(|_| st.phase == Phase::Stopping).map(|t| t.elapsed().as_secs()),
             });

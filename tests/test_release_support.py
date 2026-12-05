@@ -157,33 +157,46 @@ class ReleaseSupportTests(unittest.TestCase):
         changed = dict(bom, version=2)
         self.assertNotEqual(release.with_serial_number(changed)["serialNumber"], bom["serialNumber"])
 
-    def _fixture(self, folder):
-        """在 TEMP 放一份最小版本檔（取自真 repo），不動 repo 本身。"""
+    def _fixture(self, folder, eol=None):
+        """在 TEMP 放一份最小版本檔（取自真 repo），不動 repo 本身。
+
+        eol 給 "\\n" 或 "\\r\\n" 時把文字檔統一成那種換行：Windows checkout 是 CRLF、Mac 是 LF，
+        兩種都要在任何一台電腦上測到，不能依賴當下的 checkout（2.0.2 起 Mac 上這裡一直失敗）。"""
         names = [name for name, _, _ in bump.TARGETS] + ["CHANGELOG.md", "README.md", "docs/使用說明.txt"]
         for name in names:
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
-            (folder / name).write_bytes((ROOT / name).read_bytes())
+            data = (ROOT / name).read_bytes()
+            if eol is not None:
+                data = data.replace(b"\r\n", b"\n").replace(b"\n", eol.encode("ascii"))
+            (folder / name).write_bytes(data)
         (folder / "app/src").mkdir(parents=True, exist_ok=True)
         (folder / "app/src/ok.tsx").write_text("const v=await getVersion();", encoding="utf-8")
 
     def test_bump_version_changes_every_file_together_and_fills_changelog_date(self):
-        with tempfile.TemporaryDirectory() as temp:
-            folder = Path(temp)
-            self._fixture(folder)
-            changelog = folder / "CHANGELOG.md"
-            text = changelog.read_bytes().decode("utf-8").replace("## 2.0.0", "## 9.9.9（預定日）\r\n\r\n- ok\r\n\r\n## 2.0.0", 1)
-            changelog.write_bytes(text.encode("utf-8"))
-            self.assertIn("CHANGELOG 標題要寫成「## 9.9.9（YYYY-MM-DD）」", release.release_doc_problems(folder, "9.9.9"))
-            changed = bump.bump(folder, "9.9.9", "2030-01-02")
-            self.assertEqual(len(changed), 7)
-            self.assertEqual(json.loads((folder / "app/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"], "9.9.9")
-            self.assertEqual((folder / "Cargo.lock").read_text(encoding="utf-8").count('version = "9.9.9"'), 2)
-            self.assertIn("\r\n## 9.9.9（2030-01-02）\r\n", changelog.read_bytes().decode("utf-8"))
-            self.assertEqual(release.release_doc_problems(folder, "9.9.9"), [])
-            before = (folder / "core/Cargo.toml").read_bytes()
-            with self.assertRaises(ValueError):
-                bump.bump(folder, "9.9.10", "2030-01-02")  # CHANGELOG 沒有這版 → 整批不寫
-            self.assertEqual((folder / "core/Cargo.toml").read_bytes(), before)
+        for eol in ("\n", "\r\n"):
+            with self.subTest(eol="LF" if eol == "\n" else "CRLF"), tempfile.TemporaryDirectory() as temp:
+                folder = Path(temp)
+                self._fixture(folder, eol)
+                changelog = folder / "CHANGELOG.md"
+                text = changelog.read_bytes().decode("utf-8").replace("## 2.0.0", f"## 9.9.9（預定日）{eol}{eol}- ok{eol}{eol}## 2.0.0", 1)
+                changelog.write_bytes(text.encode("utf-8"))
+                self.assertIn("CHANGELOG 標題要寫成「## 9.9.9（YYYY-MM-DD）」", release.release_doc_problems(folder, "9.9.9"))
+                changed = bump.bump(folder, "9.9.9", "2030-01-02")
+                self.assertEqual(len(changed), 7)
+                self.assertEqual(json.loads((folder / "app/src-tauri/tauri.conf.json").read_text(encoding="utf-8"))["version"], "9.9.9")
+                self.assertEqual((folder / "Cargo.lock").read_text(encoding="utf-8").count('version = "9.9.9"'), 2)
+                self.assertIn(f"{eol}## 9.9.9（2030-01-02）{eol}", changelog.read_bytes().decode("utf-8"))
+                for name in changed:  # 原本的換行要保留，不能改成另一種或混用
+                    data = (folder / name).read_bytes()
+                    if eol == "\n":
+                        self.assertNotIn(b"\r", data, name)
+                    else:
+                        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"), name)
+                self.assertEqual(release.release_doc_problems(folder, "9.9.9"), [])
+                before = (folder / "core/Cargo.toml").read_bytes()
+                with self.assertRaises(ValueError):
+                    bump.bump(folder, "9.9.10", "2030-01-02")  # CHANGELOG 沒有這版 → 整批不寫
+                self.assertEqual((folder / "core/Cargo.toml").read_bytes(), before)
 
     def test_release_docs_block_hardcoded_version_and_unreleased_wording(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -1,0 +1,24 @@
+{
+ "version": {
+  "id": "26.3",
+  "support": {
+   "status": "SUPPORTED"
+  },
+  "java": {
+   "version": {
+    "minimum": 25
+   },
+   "flags": {
+    "recommended": [
+     "-XX:+UseCompactObjectHeaders",
+     "-XX:+AlwaysPreTouch"
+    ]
+   }
+  }
+ },
+ "builds": [
+  273,
+  272,
+  271
+ ]
+}
