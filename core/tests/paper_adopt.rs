@@ -233,6 +233,12 @@ fn custom_name_and_multiple_jars_require_valid_entry() {
 
     // 另一次明確確認：建立獨立啟動檔（只新增這一個檔，不覆蓋、不動其他檔）
     let r = h.call("/api/add", &json!({"dir": d.display().to_string(), "entry": "伺服器 本體.jar", "create_launch": true}));
+    // Windows 系統編碼存不了中文檔名（例如英文版 Windows）：平台要拒絕建立、不動任何檔
+    if platform::OS == platform::Os::Win && platform::encode_text("伺服器 本體.jar").is_none() {
+        assert!(err(&r).contains("系統編碼"), "{r}");
+        assert_eq!(manifest(&d), before, "被拒絕的建立不能改任何檔");
+        return;
+    }
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(server_cfg(&h, &r["id"])["adopt"]["mode"], "managed");
     let mut after = manifest(&d);
