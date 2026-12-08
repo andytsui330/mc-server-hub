@@ -467,3 +467,27 @@ fn paper_world_layouts_and_extra_worlds_are_not_lost() {
     assert!(v["coverage"]["backup_blocked"].is_string(), "{v}");
     assert!(backup_world_to(&n, &root.join("nested2"), 5).is_err(), "同名舊資料夾不能被當成世界備份");
 }
+
+/// 26.x 模組服的 Java 需求要讀安裝器留下的官方檔，不能當成未知而挑到較舊的 Java（2026-12-07 真服實測）。
+#[test]
+fn modloader_java_comes_from_official_server_jar() {
+    for (tag, args, loader) in [
+        ("forge", "net/minecraftforge/forge/26.3-66.1.9", "Forge"),
+        ("neoforge", "net/neoforged/neoforge/26.3.0.119", "NeoForge"),
+    ] {
+        let d = fixture(&format!("modloader-java-{tag}"));
+        std::fs::create_dir_all(d.join("libraries").join(args)).unwrap();
+        for f in ["run.bat", "run.sh"] {
+            let os = if f == "run.bat" { "win" } else { "unix" };
+            std::fs::write(d.join(f), format!("java @user_jvm_args.txt @libraries/{args}/{os}_args.txt\n")).unwrap();
+        }
+        let jars = d.join("libraries/net/minecraft/server/26.3");
+        std::fs::create_dir_all(&jars).unwrap();
+        // 別的版本的殘留檔不能拿來當答案
+        std::fs::write(jars.join("a-old.jar"), zip(&[("version.json", br#"{"id":"1.20.1","java_version":17}"#)])).unwrap();
+        std::fs::write(jars.join("server-26.3.jar"), zip(&[("version.json", br#"{"id":"26.3","java_version":25}"#)])).unwrap();
+        let v = mc_hub_core::adopt::inspect(&d, None).unwrap();
+        assert_eq!((v["loader"].as_str(), v["java_min"].as_u64()), (Some(loader), Some(25)), "{v}");
+        assert_eq!(mc_hub_core::create::inspect_server(&d)["java"], 25);
+    }
+}

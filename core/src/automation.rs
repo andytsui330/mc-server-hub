@@ -99,12 +99,19 @@ impl Runtime {
     pub fn manual_start(&mut self) {
         *self = Self::default();
     }
+    /// 只取消目前待執行的重開；伺服器繼續開著時，之後當機仍照設定重開。
     pub fn cancel(&mut self) {
+        // 已送出排程關機才取消＝這次關機後就留在關機狀態。
+        self.manual |= self.waiting_stop;
         self.due = None;
         self.countdown = None;
         self.waiting_stop = false;
-        self.manual = true;
         self.note = "已取消待執行重開".into();
+    }
+    /// 使用者要求關機：取消待執行重開，這次結束不論代碼都不自動重開。
+    pub fn manual_stop(&mut self) {
+        self.cancel();
+        self.manual = true;
     }
     pub fn exited(&mut self, p: &Policy, code: i64, now: u64) {
         if self.waiting_stop {

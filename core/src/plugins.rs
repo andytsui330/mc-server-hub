@@ -192,8 +192,12 @@ impl<F: FnMut(&str) -> Result<Value>> Client<F> {
             match self.latest(target, pid) {
                 Ok(newest) => {
                     if newest["id"] != e["version_id"] && newest["date_published"].as_str().unwrap_or("") > e["date_published"].as_str().unwrap_or("") {
-                        out.push(json!({"project_id":pid,"title":e["title"],"current_version_id":e["version_id"],"current_version_number":e["version_number"],
-                            "version_id":newest["id"],"version_number":newest["version_number"],"enabled":e["enabled"]}));
+                        let mut row = json!({"project_id":pid,"title":e["title"],"current_version_id":e["version_id"],"current_version_number":e["version_number"],
+                            "version_id":newest["id"],"version_number":newest["version_number"],"enabled":e["enabled"]});
+                        if let Err(error) = check_update_file(dir, e) {
+                            row["error"] = json!(error.msg);
+                        }
+                        out.push(row);
                     }
                 }
                 Err(x) => out.push(json!({"project_id":pid,"title":e["title"],"current_version_id":e["version_id"],"error":x.msg})),
@@ -218,14 +222,7 @@ impl<F: FnMut(&str) -> Result<Value>> Client<F> {
             if updating.iter().any(|u| u["project_id"] == e["project_id"]) {
                 continue;
             }
-            let (title, file) = (e["title"].as_str().unwrap_or(id), text(e, "filename")?);
-            let at = crate::fs_safe::child(dir, &Path::new("plugins").join(file))?;
-            if e["enabled"] != true || !at.is_file() {
-                return Err(err(format!("「{title}」目前停用或檔案不在 plugins，請先啟用再更新。")));
-            }
-            if sha1_of(&at).ok().as_deref() != e["sha1"].as_str() {
-                return Err(err(format!("「{title}」的檔案和平台安裝時不同（可能被手動換過），不會自動更新；請人工確認。")));
-            }
+            check_update_file(dir, e)?;
             updating.push(e.clone());
         }
         let others: Vec<Value> = managed.iter().filter(|e| !updating.iter().any(|u| u["project_id"] == e["project_id"])).cloned().collect();
@@ -390,6 +387,19 @@ impl<F: FnMut(&str) -> Result<Value>> Client<F> {
         state.files.push(file);
         Ok(())
     }
+}
+
+fn check_update_file(dir: &Path, entry: &Value) -> Result<()> {
+    let project = text(entry, "project_id")?;
+    let title = entry["title"].as_str().unwrap_or(project);
+    let file = crate::fs_safe::child(dir, &Path::new("plugins").join(text(entry, "filename")?))?;
+    if entry["enabled"] != true || !file.is_file() {
+        return Err(err(format!("「{title}」目前停用或檔案不在 plugins，請先啟用再更新。")));
+    }
+    if sha1_of(&file).ok().as_deref() != entry["sha1"].as_str() {
+        return Err(err(format!("「{title}」的檔案和平台安裝時不同（可能被手動換過），不會自動更新；請人工確認。")));
+    }
+    Ok(())
 }
 
 fn version_file(v: &Value) -> Result<Value> {

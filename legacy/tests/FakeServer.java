@@ -31,7 +31,7 @@ public class FakeServer {
         out("[12:00:00] [main/INFO]: Loading fake server");
         out("[12:00:01] [Server thread/WARN]: 測試用警告：中文顯示正常");
         Thread.sleep(1000);
-        ServerSocket srv = new ServerSocket(port);
+        ServerSocket srv = new ServerSocket(port, 50, InetAddress.getLoopbackAddress());
         Thread t = new Thread(() -> {
             while (true) try (Socket c = srv.accept()) {
                 InputStream in = c.getInputStream();

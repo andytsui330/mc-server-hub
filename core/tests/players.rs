@@ -83,3 +83,21 @@ fn offline_management_backs_up_preserves_and_validates() {
     assert!(action("op", "Andy")["error"].is_string());
     hub.finish_update();
 }
+
+/// 遊戲正在寫名單時讀到一半，不能誤報成檔案損壞；真的損壞仍要擋下且不改檔（2026-12-07 真服實測）。
+#[test]
+fn half_written_list_is_read_again_before_reporting_damage() {
+    let base = std::env::temp_dir().join(format!("mchub-half-written-{}", std::process::id()));
+    std::fs::create_dir_all(&base).unwrap();
+    let d = mc_hub_core::adopt::canonical(&base).unwrap();
+    let file = d.join("usercache.json");
+    let full = r#"[{"name":"Friend_1","uuid":"00000000-0000-0000-0000-000000000001"}]"#;
+    std::fs::write(&file, &full[..20]).unwrap();
+    let writer = { let file = file.clone(); std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(120)); std::fs::write(file, full).unwrap(); }) };
+    let got = mc_hub_core::players::read(&d);
+    writer.join().unwrap();
+    assert_eq!(got.unwrap()["known"][0]["name"], "Friend_1");
+    std::fs::write(&file, &full[..20]).unwrap();
+    assert!(mc_hub_core::players::read(&d).unwrap_err().msg.contains("格式損壞"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), &full[..20]);
+}

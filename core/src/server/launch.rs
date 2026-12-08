@@ -305,8 +305,10 @@ pub fn read_port(server_dir: &Path, fallback: u16) -> u16 {
 
 pub fn port_free(port: u16) -> bool {
     // Windows 有時允許 wildcard 與特定位址重疊綁定；先確認本機沒有服務回應。
-    std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127,0,0,1],port)),std::time::Duration::from_millis(100)).is_err()
-        && std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+    let check = || std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127,0,0,1],port)),std::time::Duration::from_millis(100)).is_err()
+        && std::net::TcpListener::bind(("0.0.0.0", port)).is_ok();
+    // Mac：同時有子程序在啟動時，上一次檢查的監聽會被它短暫帶著；稍等再確認，真的占用才回報。
+    check() || cfg!(unix) && (0..2).any(|_| { std::thread::sleep(std::time::Duration::from_millis(30)); check() })
 }
 
 pub fn eula_agreed(server_dir: &Path) -> bool {
@@ -421,6 +423,26 @@ pub fn read_ram_gb(script: &Path) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mac：別的執行緒正在啟動子程序時，剛放開的檢查用埠會被子程序短暫帶著，不能因此誤報「已被占用」。
+    #[cfg(unix)]
+    #[test]
+    fn free_port_is_not_reported_busy_while_processes_spawn() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let stop = AtomicBool::new(false);
+        let wrong = std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| while !stop.load(Ordering::Relaxed) { let _ = std::process::Command::new("/usr/bin/true").status(); });
+            }
+            let wrong = (0..300).filter(|_| !port_free(port)).count();
+            stop.store(true, Ordering::Relaxed);
+            wrong
+        });
+        assert_eq!(wrong, 0, "沒人用的埠被誤報占用 {wrong} 次");
+        let _busy = std::net::TcpListener::bind(("0.0.0.0", port)).unwrap();
+        assert!(!port_free(port), "真的被占用仍要擋");
+    }
 
     #[test]
     fn python_splitlines() {

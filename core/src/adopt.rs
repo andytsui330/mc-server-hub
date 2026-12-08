@@ -296,6 +296,8 @@ pub fn inspect(dir: &Path, selected_entry: Option<&str>) -> Result<Value> {
     let entries = candidates(&root);
     let script = launch::find_bat(&root, platform::OS);
     let parsed = script.as_ref().map(|b| launch::parse_launch(&root, b));
+    let active_modloader = parsed.as_ref().and_then(|entry| entry.as_ref().ok())
+        .filter(|entry| entry.mode == Mode::Direct).and_then(|entry| create::modloader_from_launch(&entry.cmd));
     let mut script_entry: Option<String> = None;
     let mut modloader = false;
     let mode = match &parsed {
@@ -312,7 +314,7 @@ pub fn inspect(dir: &Path, selected_entry: Option<&str>) -> Result<Value> {
                         script_entry = Some(j.replace('\\', "/"));
                     }
                 }
-            } else if l.cmd.contains("@libraries/") {
+            } else if active_modloader.is_some() || l.cmd.contains("@libraries/") {
                 modloader = true;
             } else {
                 reasons.push("啟動檔裡看不出實際入口（沒有 -jar），平台無法確認要執行哪個檔".into());
@@ -352,8 +354,8 @@ pub fn inspect(dir: &Path, selected_entry: Option<&str>) -> Result<Value> {
     let needs_entry = picked.is_none() && !modloader && entries.len() > 1 && script.is_none();
     let info = picked.as_ref().and_then(|(_, i)| i.clone());
     let (mut minecraft, mut loader, mut java_min) = (info.as_ref().and_then(|i| i["minecraft"].as_str().map(String::from)), info.as_ref().map(|i| i["loader"].as_str().unwrap_or("").to_string()), info.as_ref().and_then(|i| i["java_min"].as_u64()));
-    if modloader && let Some((mc, l)) = create::modloader_version(&root) {
-        java_min = java::java_for_mc(&mc).map(u64::from);
+    if modloader && let Some((mc, l)) = active_modloader.or_else(|| create::modloader_version(&root)) {
+        java_min = create::modloader_java(&root, &mc).map(u64::from);
         (minecraft, loader) = (Some(mc), Some(l.to_string()));
     }
     if picked.as_ref().is_some_and(|(_, i)| i.is_none()) && script_entry.as_ref().is_some_and(|e| root.join(e).is_file()) {

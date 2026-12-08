@@ -8,6 +8,8 @@ use std::path::Path;
 
 /// 單一檔案解壓後最多讀這麼大，防止壞掉或惡意的 jar 把記憶體吃光。
 const MAX_ENTRY: u64 = 64 << 20;
+const MAX_DIRECTORY: u64 = 16 << 20;
+const MAX_TOTAL: u64 = 2 << 30;
 
 struct Entry {
     name: String,
@@ -44,20 +46,33 @@ impl Jar {
         file.seek(SeekFrom::Start(len - tail_len))?;
         let mut tail = vec![0; tail_len as usize];
         file.read_exact(&mut tail)?;
-        let end = (0..tail.len().saturating_sub(21)).rev().find(|&i| u32_at(&tail, i) == 0x0605_4b50).ok_or_else(|| bad("找不到目錄"))?;
+        let end = (0..tail.len().saturating_sub(21)).rev().find(|&i| {
+            u32_at(&tail, i) == 0x0605_4b50 && i + 22 + usize::from(u16_at(&tail, i + 20)) == tail.len()
+        }).ok_or_else(|| bad("找不到目錄"))?;
         let (count, dir_len, dir_at) = (u16_at(&tail, end + 10) as usize, u32_at(&tail, end + 12) as u64, u32_at(&tail, end + 16) as u64);
-        if dir_at == 0xFFFF_FFFF || dir_at + dir_len > len {
+        if dir_at == 0xFFFF_FFFF || dir_len > MAX_DIRECTORY || dir_at + dir_len != len - tail_len + end as u64
+            || count == 65535 || u16_at(&tail, end + 4) != 0 || u16_at(&tail, end + 6) != 0 || u16_at(&tail, end + 8) as usize != count {
             return Err(bad("目錄位置不對"));
         }
         file.seek(SeekFrom::Start(dir_at))?;
         let mut dir = vec![0; dir_len as usize];
         file.read_exact(&mut dir)?;
         let (mut entries, mut i) = (Vec::with_capacity(count), 0);
+        let mut total = 0u64;
         while entries.len() < count {
             if i + 46 > dir.len() || u32_at(&dir, i) != 0x0201_4b50 {
                 return Err(bad("目錄內容不對"));
             }
             let (n, extra, comment) = (u16_at(&dir, i + 28) as usize, u16_at(&dir, i + 30) as usize, u16_at(&dir, i + 32) as usize);
+            let size = u32_at(&dir, i + 24) as u64;
+            total = total.checked_add(size).ok_or_else(|| bad("解壓大小溢位"))?;
+            // 開檔只擋「整包」層級的問題：加密（bit 0、6）／遮蔽標頭（bit 13）、分片、宣告總量過大。
+            // 單檔大小與壓縮方式留到真的讀那個檔時才檢查（read_entry），大型資源檔或冷門壓縮法不能讓整包連 fabric.mod.json 都讀不到；
+            // deflate 等級提示位元（bit 1、2）是合法常見值。
+            if i + 46 + n + extra + comment > dir.len() || total > MAX_TOTAL
+                || u16_at(&dir, i + 8) & (1 | 1 << 6 | 1 << 13) != 0 || u16_at(&dir, i + 34) != 0 {
+                return Err(bad("不支援的格式或超過安全解壓限制"));
+            }
             let name = dir.get(i + 46..i + 46 + n).ok_or_else(|| bad("檔名不完整"))?;
             entries.push(Entry {
                 name: String::from_utf8_lossy(name).into_owned(),
@@ -69,6 +84,7 @@ impl Jar {
             });
             i += 46 + n + extra + comment;
         }
+        if i != dir.len() { return Err(bad("目錄有多餘資料")); }
         Ok(Jar { file, entries })
     }
 
@@ -181,6 +197,108 @@ pub(crate) fn write_zip(path: &Path, files: &[(&str, &[u8], bool)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn security_jar_rejects_oversized_directory_before_allocation() {
+        use std::io::Write;
+        let p = crate::fs_safe::tests::temp("security-jar-dir").join("bad.jar");
+        let mut f = File::create(&p).unwrap();
+        let size = (16u32 << 20) + 1;
+        f.set_len(size as u64).unwrap();
+        f.seek(SeekFrom::End(0)).unwrap();
+        let mut end = vec![0; 22];
+        end[..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        end[12..16].copy_from_slice(&size.to_le_bytes());
+        f.write_all(&end).unwrap();
+        drop(f);
+        assert!(Jar::open(&p).is_err());
+    }
+
+    #[test]
+    fn security_jar_rejects_aggregate_bomb_and_encrypted_entries() {
+        let p = crate::fs_safe::tests::temp("security-jar-bomb").join("bad.jar");
+        let files: Vec<_> = (0..33).map(|_| ("x", &b"x"[..], false)).collect();
+        write_zip(&p, &files);
+        let mut bytes = std::fs::read(&p).unwrap();
+        let positions: Vec<_> = bytes.windows(4).enumerate().filter_map(|(i,b)| (b == b"PK\x01\x02").then_some(i)).collect();
+        for i in &positions { bytes[i+24..i+28].copy_from_slice(&(64u32 << 20).to_le_bytes()); }
+        std::fs::write(&p, &bytes).unwrap();
+        assert!(Jar::open(&p).is_err());
+        write_zip(&p, &[("x", b"x", false)]);
+        let mut bytes = std::fs::read(&p).unwrap();
+        let i = bytes.windows(4).position(|b| b == b"PK\x01\x02").unwrap();
+        bytes[i+8] |= 1;
+        std::fs::write(&p, bytes).unwrap();
+        assert!(Jar::open(&p).is_err());
+    }
+
+    /// 中央目錄各筆的起點（測試用，只找簽章）。
+    fn central(bytes: &[u8]) -> Vec<usize> {
+        bytes.windows(4).enumerate().filter_map(|(i, b)| (b == b"PK").then_some(i)).collect()
+    }
+
+    #[test]
+    fn security_regression_deflate_level_flags_are_accepted() {
+        // 一般用途旗標 bit 1／2 是 deflate 壓縮等級提示（zip -9、-1 常見），不能把合法 jar 當壞檔
+        let p = crate::fs_safe::tests::temp("security-jar-flags").join("ok.jar");
+        let body = "a=1
+".repeat(50);
+        write_zip(&p, &[("fabric.mod.json", body.as_bytes(), true)]);
+        for flag in [2u8, 4, 6] {
+            let mut bytes = std::fs::read(&p).unwrap();
+            for i in central(&bytes) { bytes[i + 8] = flag; }
+            let q = p.with_file_name(format!("flag{flag}.jar"));
+            std::fs::write(&q, bytes).unwrap();
+            let mut j = Jar::open(&q).unwrap_or_else(|e| panic!("flag {flag}: {e}"));
+            assert_eq!(j.read("fabric.mod.json").unwrap().unwrap(), body.as_bytes());
+        }
+    }
+
+    #[test]
+    fn security_regression_one_huge_entry_does_not_block_reading_small_ones() {
+        // 模組常帶大型資源；只讀 fabric.mod.json 時，不能因另一個大檔超過單檔上限就整包打不開
+        let p = crate::fs_safe::tests::temp("security-jar-huge").join("mod.jar");
+        let zeros = vec![0u8; 1 << 20];
+        write_zip(&p, &[("fabric.mod.json", b"{}", false), ("assets/big.bin", &zeros, true)]);
+        let mut bytes = std::fs::read(&p).unwrap();
+        let i = central(&bytes)[1];
+        bytes[i + 24..i + 28].copy_from_slice(&(100u32 << 20).to_le_bytes());
+        std::fs::write(&p, &bytes).unwrap();
+        let mut j = Jar::open(&p).unwrap();
+        assert_eq!(j.read("fabric.mod.json").unwrap().unwrap(), b"{}");
+        assert!(j.read("assets/big.bin").is_err(), "超過單檔上限的檔本身仍不能讀");
+    }
+
+    /// 本機真 jar 回歸（只讀）：`MCHUB_REAL_JARS` 指向每行一個 jar 路徑的清單檔。
+    #[test]
+    #[ignore]
+    fn security_real_jars_open_and_verify() {
+        let Ok(list) = std::env::var("MCHUB_REAL_JARS") else { return };
+        let text = std::fs::read_to_string(list).unwrap();
+        let (mut ok, mut failed) = (0, Vec::new());
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            match Jar::open(Path::new(line)) {
+                Err(e) => failed.push(format!("open {line}: {e}")),
+                Ok(mut j) => match j.test() { Ok(()) => ok += 1, Err(e) => failed.push(format!("test {line}: {e}")) },
+            }
+        }
+        eprintln!("REAL_JARS ok={ok} failed={}", failed.len());
+        for f in &failed { eprintln!("FAIL {f}"); }
+        assert!(failed.is_empty());
+    }
+
+    #[test]
+    fn audit_regression_zip_comment_can_contain_end_marker_bytes() {
+        let path = crate::fs_safe::tests::temp("audit-jar-comment").join("server.jar");
+        write_zip(&path, &[("version.json", b"{}", false)]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        let comment = b"PK\x05\x06 A valid ZIP archive comment";
+        let comment_size = bytes.len() - 2;
+        bytes[comment_size..].copy_from_slice(&(comment.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(comment);
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(Jar::open(&path).unwrap().read("version.json").unwrap().unwrap(), b"{}");
+    }
 
     #[test]
     fn read_and_check() {

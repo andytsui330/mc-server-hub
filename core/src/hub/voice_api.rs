@@ -7,7 +7,7 @@ use crate::voicechat;
 /// 代號背後的後端私有計畫：安裝（插件或模組計畫）或設定交易。
 pub(super) enum VoicePlan {
     Install(voicechat::Install),
-    Config(crate::artifact_tx::Plan),
+    Config { plan: crate::artifact_tx::Plan, port: u16 },
 }
 
 /// 正在做 UDP 檢查的伺服器：同一台同時只跑一個檢查。離開時（含出錯或當掉）自動釋放。
@@ -98,7 +98,7 @@ impl Hub {
         Ok(())
     }
 
-    pub(super) fn voice_api(&self, s: &Server, path: &str, body: &Value) -> Value {
+    pub(super) fn voice_api(self: &Arc<Self>, s: &Server, path: &str, body: &Value) -> Value {
         let (loader, mc) = match self.voice_target(s) {
             Ok(t) => t,
             Err(e) => return user_err(e),
@@ -144,9 +144,12 @@ impl Hub {
                     match voicechat::plan_config(&dir, &loader, &changes) {
                         Ok(plan) => {
                             let mut view = plan.to_json();
+                            let Some(port) = view["notes"]["effective"]["port"].as_u64().and_then(|p| u16::try_from(p).ok()) else {
+                                return json!({"error": "無法確認預覽的語音埠，請重新檢查。"});
+                            };
                             view["action"] = json!("configure");
                             view["side"] = json!("server");
-                            view["token"] = json!(self.voice_plans.insert(&s.id(), &action("configure"), VoicePlan::Config(plan)));
+                            view["token"] = json!(self.voice_plans.insert(&s.id(), &action("configure"), VoicePlan::Config { plan, port }));
                             view
                         }
                         Err(e) => user_err(e),
@@ -185,7 +188,7 @@ impl Hub {
     }
 
     /// 一次性取回計畫 → 世界沒被別的程式占用、沒有未完成交易 → 維護鎖（同時確認已停服）→ 背景套用。
-    fn voice_apply(&self, s: &Server, loader: &str, action: &dyn Fn(&str) -> String, body: &Value) -> Value {
+    fn voice_apply(self: &Arc<Self>, s: &Server, loader: &str, action: &dyn Fn(&str) -> String, body: &Value) -> Value {
         if body["confirm"] != true {
             return json!({"error": "請先確認語音變更清單"});
         }
@@ -209,6 +212,8 @@ impl Hub {
             return json!({"error": format!("{e}；這次的預覽已用掉，處理好後請重新預覽。")});
         }
         let me = s.clone();
+        let hub = Arc::clone(self);
+        let loader = loader.to_string();
         std::thread::spawn(move || {
             let dir = me.dir();
             let r = match &plan {
@@ -219,13 +224,25 @@ impl Hub {
                         v
                     })
                 }
-                VoicePlan::Config(p) => {
+                VoicePlan::Config { plan, port } => (|| {
+                    // 同機多台服可能各自預覽到同一埠。同一把鎖保護重查到寫入，第二台會看到第一台的新設定。
+                    let updating = lock(&hub.operation);
+                    if *updating {
+                        return Err(UserError::new("平台正在更新，請稍後重新預覽。"));
+                    }
+                    if me.alive() || !launch::port_free(launch::read_port(&dir, me.port())) {
+                        return Err(UserError::new("請先把伺服器關機，再重新預覽語音設定。"));
+                    }
+                    Self::voice_safe(&dir, &loader)?;
+                    if hub.other_udp_ports(&me).contains(port) {
+                        return Err(UserError::new(format!("UDP 埠 {port} 已被這台電腦上另一台伺服器的語音或 Query 使用，請重新預覽。")));
+                    }
                     me.maintenance_progress("正在寫入語音設定…");
-                    crate::artifact_tx::apply(&dir, p, |_, _, _, _| Err(UserError::new("語音設定不需要下載。"))).map(|mut v| {
+                    crate::artifact_tx::apply(&dir, plan, |_, _, _, _| Err(UserError::new("語音設定不需要下載。"))).map(|mut v| {
                         v["text"] = json!(format!("{}語音設定已寫入，重開伺服器後生效；先前的連線檢查結果已失效。", v["text"].as_str().unwrap_or("")));
                         v
                     })
-                }
+                })(),
             };
             me.finish_maintenance(r);
         });
@@ -244,6 +261,7 @@ impl Hub {
         };
         let cfg = voicechat::inspect_config(dir, loader, &server_props(dir))?;
         if let Some(p) = cfg["effective"]["port"].as_u64()
+            && cfg["effective"]["game_port"].as_u64() != Some(p)
             && endpoint.rsplit_once(':').is_some_and(|(_, tail)| tail.parse::<u64>() == Ok(p))
         {
             return Err(UserError::new(format!("這裡要填玩家「加入伺服器」用的位址；{p} 是語音的 UDP 埠，填在遊戲裡會連不上。請改填遊戲位址（可不加埠，或加遊戲埠）。")));

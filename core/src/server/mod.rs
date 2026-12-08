@@ -181,6 +181,11 @@ impl Server {
         self.st().alive()
     }
 
+    /// 程序已退出但讀取工作尚未收尾時，仍不可開始下一個生命週期。
+    pub fn process_pending(&self) -> bool {
+        self.st().child.is_some()
+    }
+
     /// 這次開機看過伺服器的 Done（Ready）訊息；程序結束後仍保留到下一次開機。
     pub fn saw_ready(&self) -> bool { self.st().saw_done }
     /// 這次平台開機的序號（0＝這次執行平台還沒開過這台）。
@@ -195,10 +200,14 @@ impl Server {
         self.st().cfg[key] = value;
     }
 
+    pub fn replace_cfg(&self, cfg: Value) {
+        self.st().cfg = cfg;
+    }
+
     /// 開著、別處開的、或正在備份：這三種都不能改記憶體。
     pub fn busy(&self) -> bool {
-        let mut st = self.st();
-        st.alive() || st.external || st.backup_busy || st.maintenance_busy || st.automation.pending()
+        let st = self.st();
+        st.child.is_some() || st.external || st.backup_busy || st.maintenance_busy || st.automation.pending()
     }
 
     pub fn backup_busy(&self) -> bool {
@@ -206,12 +215,13 @@ impl Server {
     }
 
     pub fn maintenance_busy(&self)->bool{self.st().maintenance_busy}
-    pub fn begin_maintenance(&self)->Result<(),String>{let mut st=self.st();st.refresh_port();if st.alive()||st.external||st.backup_busy||st.maintenance_busy||st.automation.pending()||!launch::port_free(st.port){return Err("請先關機、取消待重開工作，並等備份或下載完成".into());}st.maintenance_busy=true;st.maintenance_info=json!({"busy":true,"text":"準備中…"});Ok(())}
+    pub fn begin_maintenance(&self)->Result<(),String>{let mut st=self.st();st.refresh_port();if st.child.is_some()||st.external||st.backup_busy||st.maintenance_busy||st.automation.pending()||!launch::port_free(st.port){return Err("請先關機、取消待重開工作，並等備份或下載完成".into());}st.maintenance_busy=true;st.maintenance_info=json!({"busy":true,"text":"準備中…"});Ok(())}
     pub fn maintenance_progress(&self,text:&str){self.st().maintenance_info=json!({"busy":true,"text":text});}
     pub fn finish_maintenance(&self,result:crate::Result<Value>){let mut st=self.st();st.maintenance_busy=false;st.maintenance_info=match result{Ok(v)=>json!({"busy":false,"ok":true,"text":v["text"].as_str().unwrap_or("工作完成"),"result":v}),Err(e)=>json!({"busy":false,"ok":false,"text":e.msg})};let text=st.maintenance_info["text"].as_str().unwrap_or_default().to_string();st.add_log(format!("» 平台：{text}"));}
     pub fn set_runtime_java(&self,path:Option<PathBuf>){self.st().runtime_java=path;}
     pub fn manual_start(&self){self.st().automation.manual_start();}
     pub fn cancel_restart(&self){self.st().automation.cancel();}
+    pub fn manual_stop(&self){self.st().automation.manual_stop();}
     pub fn automation_failed(&self,msg:&str){self.st().automation.start_failed(msg);}
     pub fn schedule_restart(&self)->Vec<crate::automation::Action>{let mut st=self.st();let p=crate::automation::Policy::parse(&st.cfg["automation"]).unwrap_or_default();let now=st.automation_epoch.elapsed().as_millis() as u64;let running=st.alive()&&st.phase==Phase::Running&&!st.external&&!st.maintenance_busy;st.automation.schedule(&p,now,running)}
     pub fn automation_tick(&self)->Vec<crate::automation::Action>{let mut st=self.st();let p=crate::automation::Policy::parse(&st.cfg["automation"]).unwrap_or_default();let now=st.automation_epoch.elapsed().as_millis() as u64;let running=st.alive();let ready=!running&&st.phase==Phase::Stopped&&!st.external&&!st.backup_busy&&!st.maintenance_busy&&launch::port_free(st.port);st.automation.tick(&p,now,running,ready)}
@@ -293,7 +303,7 @@ impl Server {
         }
         {
             let mut st = self.st();
-            if st.alive()||st.external||st.backup_busy||st.maintenance_busy {return Err("伺服器狀態已改變，請等目前操作結束再開機".to_string().into());}
+            if st.child.is_some()||st.external||st.backup_busy||st.maintenance_busy {return Err("伺服器狀態已改變，請等目前操作結束再開機".to_string().into());}
             (st.maintenance_busy, st.maintenance_info) = (true, json!({"busy":true,"text":"開機前建立插件資料快照…"}));
         }
         let r = crate::plugins::start_checkpoint(dir);
@@ -326,6 +336,9 @@ impl Server {
             if st.alive() {
                 return Err("已經在執行中了".to_string().into());
             }
+            if st.child.is_some() {
+                return Err("上一個伺服器程序仍在回收，請等關機完成再開機".to_string().into());
+            }
             if st.backup_busy || st.maintenance_busy {
                 return Err("正在備份世界，等備份完成再開機".to_string().into());
             }
@@ -345,7 +358,7 @@ impl Server {
         let launch = self.preflight(&dir, &bat, java_need, port)?;
         self.plugin_checkpoint(&dir)?;
         let mut st = self.st();
-        if st.alive()||st.external||st.backup_busy||st.maintenance_busy {return Err("伺服器狀態已改變，請等目前操作結束再開機".to_string().into());}
+        if st.child.is_some()||st.external||st.backup_busy||st.maintenance_busy {return Err("伺服器狀態已改變，請等目前操作結束再開機".to_string().into());}
         (st.problem, st.saw_done) = (None, false);
         st.add_log(format!("» 平台：開機中…（{}）", launch.cmd));
         st.boot_seq = st.seq;
@@ -373,27 +386,29 @@ impl Server {
     fn reader(&self, mut out: io::PipeReader, script_mode: bool) {
         // bat 裡的 pause 會卡住等按鍵（提示沒有換行），替使用者按一下才能結束。
         static PAUSE: LazyLock<regex::bytes::Regex> = LazyLock::new(|| regex::bytes::Regex::new(r"\. \. \.\s*$").unwrap());
-        let (mut buf, mut chunk) = (Vec::new(), vec![0u8; 65536]);
+        let (mut lines, mut chunk) = (platform::LineSplitter::default(), vec![0u8; 65536]);
         loop {
             let n = match out.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => n,
             };
-            buf.extend_from_slice(&chunk[..n]);
             let mut st = self.st();
-            while let Some(i) = buf.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = buf.drain(..=i).collect();
-                st.line(&line[..i]);
-            }
-            if script_mode && PAUSE.is_match(&buf) {
-                st.line(&std::mem::take(&mut buf));
+            // 太長的一行只顯示開頭；完整內容仍在伺服器自己的 logs/latest.log。
+            lines.feed(&chunk[..n], |raw, cut| {
+                st.line(raw);
+                if let Some(last) = st.log.back_mut().filter(|_| cut) {
+                    last.1.push_str(" …（這一行太長，主控台只顯示開頭）");
+                }
+            });
+            if script_mode && PAUSE.is_match(&lines.pending) {
+                st.line(&std::mem::take(&mut lines.pending));
                 if let Some(stdin) = st.stdin.as_mut() {
                     let _ = stdin.write_all(b"\n").and_then(|_| stdin.flush());
                 }
             }
         }
-        if !buf.is_empty() {
-            self.st().line(&buf);
+        if !lines.pending.is_empty() {
+            self.st().line(&lines.pending);
         }
         let code = loop {
             {
@@ -435,7 +450,7 @@ impl Server {
                 return Err(crate::settings::INVENTORY_ONLY_MSG.into());
             }
             st.refresh_port();
-            if st.alive() || st.external || !launch::port_free(st.port) {
+            if st.child.is_some() || st.external || !launch::port_free(st.port) {
                 return Err("伺服器開著不能備份，請先關機".into());
             }
             if st.backup_busy||st.maintenance_busy||st.automation.pending() {
@@ -470,7 +485,7 @@ impl Server {
     pub fn restore(&self,name:&str)->Result<(),String>{
         self.world_free("還原")?;
         let (dir,root)={let mut st=self.st();if crate::settings::inventory_only(&st.cfg){return Err(crate::settings::INVENTORY_ONLY_MSG.into());}
-            st.refresh_port();if st.alive()||st.external||st.backup_busy||st.maintenance_busy||st.automation.pending()||!launch::port_free(st.port){return Err("請先關機、取消待重開，並等備份／還原／下載完成".into());}crate::artifact_tx::ensure_safe(&st.dir.clone()).map_err(|e| e.msg)?;st.backup_busy=true;st.backup_info=json!({"ok":null,"text":"正在建立還原前快照並還原…"});(st.dir.clone(),st.backup_root.clone().unwrap_or_else(||st.dir.join("backups")))};
+            st.refresh_port();if st.child.is_some()||st.external||st.backup_busy||st.maintenance_busy||st.automation.pending()||!launch::port_free(st.port){return Err("請先關機、取消待重開，並等備份／還原／下載完成".into());}crate::artifact_tx::ensure_safe(&st.dir.clone()).map_err(|e| e.msg)?;st.backup_busy=true;st.backup_info=json!({"ok":null,"text":"正在建立還原前快照並還原…"});(st.dir.clone(),st.backup_root.clone().unwrap_or_else(||st.dir.join("backups")))};
         let me=self.clone();let name=name.to_string();std::thread::spawn(move||{let info=crate::backup::restore_world(&dir,&root,&name).unwrap_or_else(|e|json!({"ok":false,"text":format!("還原失敗：{e}")}));let mut st=me.st();st.add_log(format!("» 平台：{}",info["text"].as_str().unwrap_or_default()));st.backup_info=info;st.backup_busy=false;});Ok(())
     }
 
@@ -500,6 +515,7 @@ impl Server {
         let cmd=crate::players::command(body)?;
         let mut st=self.st();
         st.refresh_port();
+        if st.child.is_some() && !st.alive() { return Err(UserError::new("上一個伺服器程序仍在回收，請等關機完成再修改玩家")); }
         if st.external||st.backup_busy||st.maintenance_busy||(!st.alive()&&!launch::port_free(st.port)) {return Err(UserError::new("請先結束外部執行或備份／還原／下載，再修改玩家"));}
         if st.alive(){if st.phase!=Phase::Running{return Err(UserError::new("請等開機或關機完成再管理玩家"));} st.send(&cmd).map_err(UserError::new)?;st.add_log(format!("> {cmd}"));Ok(json!({"ok":true,"mode":"command","text":"指令已送出；請看主控台確認伺服器回覆"}))}
         else{crate::players::change(&st.dir,body)}
@@ -509,6 +525,7 @@ impl Server {
         let mut st=self.st();
         st.refresh_port();
         if body.get("values").is_none(){return crate::properties::read(&st.dir);}
+        if st.child.is_some() && !st.alive() { return Err(UserError::new("上一個伺服器程序仍在回收，請等關機完成再修改遊戲設定")); }
         if st.external||st.backup_busy||st.maintenance_busy||(!st.alive()&&!launch::port_free(st.port))||matches!(st.phase,Phase::Starting|Phase::Stopping){return Err(UserError::new("請等開關機、備份、下載或外部執行結束，再修改遊戲設定"));}
         let running=st.alive();let mut result=crate::properties::save(&st.dir,body)?;
         result["restart_required"]=json!(running);result["text"]=json!(if running{"已儲存，重開伺服器後生效"}else{"已儲存，下次開機生效"});Ok(result)
@@ -623,7 +640,14 @@ impl Server {
                 Some(if m[2].eq_ignore_ascii_case("g") { n * 1024 } else { n })
             });
             let version = get("version").unwrap_or("");
-            let names: Vec<Value> = players["sample"].as_array().into_iter().flatten().map(|x| x.get("name").cloned().unwrap_or(json!(""))).collect();
+            // sample 是抽樣，模組可能回傳匿名或殘留項目；不能直接當完整在線名單。
+            let limit = players["online"].as_u64().unwrap_or(0).min(12) as usize;
+            let mut names: Vec<&str> = Vec::new();
+            for name in players["sample"].as_array().into_iter().flatten()
+                .filter_map(|x| x["name"].as_str()).filter(|n| crate::players::valid_name(n)) {
+                if names.len() == limit { break; }
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(name)) { names.push(name); }
+            }
             let v = json!({
                 "id": get("id"), "name": cfg.get("name"), "version": version,
                 "accent": get("accent").unwrap_or("#7c9cff"), "address": get("address").unwrap_or(""),
@@ -755,6 +779,186 @@ pub fn slp_ping(port: u16, timeout: Duration) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exited_child_pending_reader() -> Server {
+        let root = crate::fs_safe::tests::temp(&format!("exit-pending-reader-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let server = Server::new(json!({"id":"pending","dir":root,"bat":"start.bat"}));
+        let mut child = platform::command(std::env::current_exe().unwrap()).arg("--list")
+            .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        child.wait().unwrap();
+        { let mut st = server.st(); st.child = Some(child); st.phase = Phase::Running; }
+        server
+    }
+
+    /// 假服：持續輸出、完全不換行（總量有上限，避免測試本身吃光記憶體）。
+    fn feed_without_newline(server: &Server, total: usize) -> (usize, usize) {
+        let (reader, mut writer) = io::pipe().unwrap();
+        let feeder = std::thread::spawn(move || {
+            let block = vec![b'A'; 1 << 20];
+            let mut left = total;
+            while left > 0 {
+                let n = left.min(block.len());
+                if writer.write_all(&block[..n]).is_err() { break; }
+                left -= n;
+            }
+            let _ = writer.write_all(b"
+[Server thread/INFO]: Done (1.0s)! For help, type \"help\"
+");
+        });
+        server.reader(reader, false);
+        feeder.join().unwrap();
+        let st = server.st();
+        (st.log.iter().map(|l| l.1.len()).max().unwrap_or(0), st.log.iter().map(|l| l.1.len()).sum())
+    }
+
+    #[test]
+    fn console_lines_split_across_reads_are_kept_whole() {
+        let server = Server::new(json!({"id":"split"}));
+        let (reader, mut writer) = io::pipe().unwrap();
+        let exact = "x".repeat(platform::MAX_LINE_BYTES);
+        let text = format!("[INFO]: hel|lo world\r\n{exact}\n|second|\nlast-no-newline");
+        let feeder = std::thread::spawn(move || {
+            for piece in text.split('|') {
+                writer.write_all(piece.as_bytes()).unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        server.reader(reader, false);
+        feeder.join().unwrap();
+        let lines: Vec<String> = server.st().log.iter().map(|l| l.1.clone()).collect();
+        assert_eq!(&lines[..4], ["[INFO]: hello world", exact.as_str(), "second", "last-no-newline"]);
+    }
+
+    #[test]
+    fn long_chinese_console_line_is_cut_without_garbling() {
+        let server = Server::new(json!({"id":"long-zh"}));
+        let (reader, mut writer) = io::pipe().unwrap();
+        let long = "玩家".repeat(4000);
+        let text = format!("{long}\n");
+        let feeder = std::thread::spawn(move || writer.write_all(text.as_bytes()).unwrap());
+        server.reader(reader, false);
+        feeder.join().unwrap();
+        let first = server.st().log.front().unwrap().1.clone();
+        let kept = first.split(" …").next().unwrap();
+        assert!(kept.len() > 8000 && long.starts_with(kept), "cut line is garbled: {}", first.chars().take(20).collect::<String>());
+    }
+
+    #[test]
+    fn security_console_line_without_newline_is_bounded() {
+        let server = Server::new(json!({"id":"flood"}));
+        let (longest, total) = feed_without_newline(&server, 48 << 20);
+        assert!(longest <= platform::MAX_LINE_BYTES + 64, "single console line kept {longest} bytes");
+        assert!(total <= LOG_LINES * (platform::MAX_LINE_BYTES + 64), "console log kept {total} bytes");
+        assert!(server.st().saw_done, "normal lines after the flood must still be parsed");
+    }
+
+    #[test]
+    fn exited_process_stays_busy_until_reader_finishes_cleanup() {
+        let server = exited_child_pending_reader();
+        assert!(!server.alive());
+        assert!(server.busy(), "reader still owns the old process and must finish before removal or update");
+    }
+
+    #[test]
+    fn restart_cannot_replace_child_while_previous_reader_owns_it() {
+        let server = exited_child_pending_reader();
+        let result = server.start(None);
+        assert!(matches!(result, Err(Blocked::Error(ref e)) if e.msg.contains("回收")), "must block before preflight: {result:?}");
+        assert!(server.st().child.is_some());
+    }
+
+    #[test]
+    fn offline_mutations_wait_for_exited_process_reader_cleanup() {
+        let maintenance = exited_child_pending_reader();
+        let backup = exited_child_pending_reader();
+        let restore = exited_child_pending_reader();
+        let players = exited_child_pending_reader();
+        let props = exited_child_pending_reader();
+        std::fs::write(props.dir().join("server.properties"), "motd=before\nserver-port=25565\n").unwrap();
+        let revision = props.properties(&json!({})).unwrap()["revision"].clone();
+        let results = [
+            maintenance.begin_maintenance().is_err(), backup.backup().is_err(), restore.restore("fixture").is_err(),
+            players.player_action(&json!({"action":"op","name":"Tester","uuid":"12345678-1234-1234-1234-123456789abc","confirm":true})).is_err(),
+            props.properties(&json!({"expected_revision":revision,"values":{"motd":"after"}})).is_err(),
+        ];
+        assert_eq!(results, [true; 5], "no offline write or worker may start during reader cleanup");
+        assert!(!players.dir().join("ops.json").exists());
+        assert_eq!(std::fs::read_to_string(props.dir().join("server.properties")).unwrap(), "motd=before\nserver-port=25565\n");
+    }
+
+    #[test]
+    fn player_sample_ignores_anonymous_invalid_and_duplicate_names() {
+        let server = Server::new(json!({"id":"sample"}));
+        server.st().ping = Some(json!({"players":{"online":40,"max":100,"sample":[
+            {"name":"Anonymous Player"}, {"name":""}, {"name":null}, {},
+            {"name":123}, {"name":"§aMOTD"}, {"name":"way_too_long_player_name"},
+            {"name":"Steve"}, {"name":"steve"}, {"name":"Farm_Bot"}
+        ]}}));
+        let snap = server.snapshot();
+        assert_eq!(snap["names"], json!(["Steve", "Farm_Bot"]));
+        assert_eq!(snap["online"], 40, "匿名項目不影響伺服器回報的人數");
+    }
+
+    #[test]
+    fn player_sample_never_exceeds_online_count_or_display_limit() {
+        let server = Server::new(json!({"id":"sample"}));
+        let sample: Vec<Value> = (0..500).map(|i| json!({"name":format!("Bot_{i}")})).collect();
+        for (online, expected) in [(0,0), (2,2), (500,12)] {
+            server.st().ping = Some(json!({"players":{"online":online,"max":500,"sample":sample}}));
+            let snap = server.snapshot();
+            assert_eq!(snap["names"].as_array().unwrap().len(), expected);
+            assert_eq!(snap["online"], online);
+        }
+        for online in [Value::Null, json!(-1), json!("2")] {
+            server.st().ping = Some(json!({"players":{"online":online,"sample":sample}}));
+            assert_eq!(server.snapshot()["names"], json!([]));
+        }
+    }
+
+    #[test]
+    fn player_sample_is_replaced_after_fake_players_leave() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let responder = std::thread::spawn(move || {
+            for players in [
+                json!({"online":3,"max":20,"sample":[{"name":"Steve"},{"name":"Bot_A"},{"name":"Bot_B"}]}),
+                json!({"online":1,"max":20,"sample":[{"name":"Steve"}]}),
+                json!({"online":0,"max":20,"sample":[{"name":"Bot_A"}]}),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                for _ in 0..2 {
+                    let len = read_varint(&mut socket).unwrap() as usize;
+                    socket.read_exact(&mut vec![0; len]).unwrap();
+                }
+                let body = json!({"players":players}).to_string();
+                let mut packet = vec![0];
+                varint(body.len() as u32, &mut packet);
+                packet.extend_from_slice(body.as_bytes());
+                let mut frame = Vec::new();
+                varint(packet.len() as u32, &mut frame);
+                frame.extend(packet);
+                socket.write_all(&frame).unwrap();
+            }
+        });
+        let server = Server::new(json!({"id":"sample"}));
+        server.st().port = port;
+        for (online, expected) in [
+            (3, json!(["Steve","Bot_A","Bot_B"])),
+            (1, json!(["Steve"])),
+            (0, json!([])),
+        ] {
+            server.poll_status();
+            let snap = server.snapshot();
+            assert_eq!(snap["names"], expected);
+            assert_eq!(snap["online"], online);
+        }
+        responder.join().unwrap();
+        server.poll_status();
+        let snap = server.snapshot();
+        assert_eq!(snap["names"], json!([]));
+        assert!(snap["online"].is_null());
+    }
 
     #[test]
     fn varint_round_trip() {

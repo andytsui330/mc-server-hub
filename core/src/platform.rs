@@ -86,6 +86,45 @@ pub fn decode_text(data: &[u8]) -> String {
     }
 }
 
+/// 子程序輸出單行最多保留這麼多 bytes：對方持續輸出不換行時，不能無上限累積記憶體。
+pub const MAX_LINE_BYTES: usize = 8 * 1024;
+
+/// 把分段讀到的子程序輸出切成行；超過上限的一行只留開頭，其餘丟到下一個換行為止。
+#[derive(Default)]
+pub struct LineSplitter {
+    /// 還沒等到換行的內容。
+    pub pending: Vec<u8>,
+    skipping: bool,
+}
+
+impl LineSplitter {
+    /// emit 收到一行（不含 \n）與「是否被截短」。
+    pub fn feed(&mut self, data: &[u8], mut emit: impl FnMut(&[u8], bool)) {
+        for piece in data.split_inclusive(|&b| b == b'\n') {
+            let (part, ended) = piece.strip_suffix(b"\n").map_or((piece, false), |p| (p, true));
+            if !self.skipping {
+                let room = MAX_LINE_BYTES.saturating_sub(self.pending.len());
+                self.pending.extend_from_slice(&part[..part.len().min(room)]);
+                self.skipping = part.len() > room;
+                if self.skipping {
+                    let line = std::mem::take(&mut self.pending);
+                    // 切在 UTF-8 字的中間時退到上一個完整的字，否則 decode_text 會把整行當系統編碼解成亂碼
+                    let keep = match std::str::from_utf8(&line) {
+                        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+                        _ => line.len(),
+                    };
+                    emit(&line[..keep], true);
+                } else if ended {
+                    emit(&std::mem::take(&mut self.pending), false);
+                }
+            }
+            if ended {
+                self.skipping = false;
+            }
+        }
+    }
+}
+
 /// 轉成系統編碼；有存不了的字回傳 None（不默默換成問號，免得啟動檔路徑壞掉）。
 pub fn encode_text(text: &str) -> Option<Vec<u8>> {
     ansi::encode(text)

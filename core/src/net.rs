@@ -2,7 +2,7 @@
 use crate::{Result, UserError};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::collections::HashMap;
 use std::path::Path;
@@ -181,19 +181,29 @@ pub fn download(url: &str, dest: &Path, want: Option<&Checksum>, size: Option<u6
 
 /// 邊收邊寫到 .part、邊算檢查碼；長度或檢查碼不對就刪掉 .part，對了才改成正式檔名。
 pub fn save_stream(mut r: impl Read, dest: &Path, total: u64, want: Option<&Checksum>, progress: &mut dyn FnMut(f64)) -> Result<()> {
-    let mut part = dest.as_os_str().to_os_string();
-    part.push(".part");
-    let part = Path::new(&part);
+    const MAX_DOWNLOAD: u64 = 2 << 30;
+    if total > MAX_DOWNLOAD { return Err(UserError::new("下載檔案超過 2 GB 安全限制，已停止。")); }
+    // 每次唯一的 .part＋create_new：既有同名檔（含硬連結／捷徑）不會被截斷；上次中斷留下的舊 .part 也不會擋住重新下載。
+    let mut opened = None;
+    for _ in 0..16 {
+        let part = crate::fs_safe::unique_sibling(dest, "part").map_err(|_| UserError::new("下載目的地檔名不對，已停止。"))?;
+        match OpenOptions::new().write(true).create_new(true).open(&part) {
+            Ok(f) => { opened = Some((f, part)); break; }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(UserError::new(format!("無法建立下載暫存檔：{e}"))),
+        }
+    }
+    let (mut f, part) = opened.ok_or_else(|| UserError::new("無法建立下載暫存檔，已停止並保留原檔。"))?;
+    let part = part.as_path();
     let (mut s1, mut s256, mut got) = (Sha1::new(), Sha256::new(), 0u64);
     let written = (|| -> std::io::Result<()> {
-        let mut f = File::create(part)?;
         let mut buf = vec![0u8; 256 * 1024];
         loop {
             let n = r.read(&mut buf)?;
             if n == 0 {
                 return f.sync_all();
             }
-            if total>0&&got.saturating_add(n as u64)>total{return Err(std::io::Error::other("下載資料超過官方宣告大小"));}
+            if got.saturating_add(n as u64)>MAX_DOWNLOAD || total>0&&got.saturating_add(n as u64)>total{return Err(std::io::Error::other("下載資料超過安全限制或官方宣告大小"));}
             f.write_all(&buf[..n])?;
             match want {
                 Some(Checksum::Sha256(_)) => s256.update(&buf[..n]),
@@ -205,6 +215,7 @@ pub fn save_stream(mut r: impl Read, dest: &Path, total: u64, want: Option<&Chec
             }
         }
     })();
+    drop(f);
     let fail = |msg: String| {
         let _ = fs::remove_file(part);
         Err(UserError::new(msg))
@@ -285,6 +296,37 @@ mod tests {
     }
 
     #[test]
+    fn security_download_preserves_foreign_part_hardlink() {
+        let d = crate::fs_safe::tests::temp("security-part");
+        let victim = d.join("unrelated.txt");
+        fs::write(&victim, b"keep").unwrap();
+        fs::hard_link(&victim, d.join("server.jar.part")).unwrap();
+        save_stream(&b"new"[..], &d.join("server.jar"), 3, None, &mut |_| {}).unwrap();
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
+        assert_eq!(fs::read(d.join("server.jar.part")).unwrap(), b"keep", "既有 .part 不可被寫入");
+        assert_eq!(fs::read(d.join("server.jar")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn security_regression_download_recovers_from_stale_part() {
+        // 下載中斷留下的 .part 不能讓之後永遠下載不了
+        let d = crate::fs_safe::tests::temp("security-stale-part");
+        fs::write(d.join("server.jar.part"), b"half").unwrap();
+        save_stream(&b"abc"[..], &d.join("server.jar"), 3, None, &mut |_| {}).unwrap();
+        assert_eq!(fs::read(d.join("server.jar")).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn security_download_rejects_unbounded_declared_size_without_reading() {
+        struct NeverRead;
+        impl Read for NeverRead {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> { panic!("must reject before reading"); }
+        }
+        let d = crate::fs_safe::tests::temp("security-size");
+        assert!(save_stream(NeverRead, &d.join("server.jar"), u64::MAX, None, &mut |_| {}).is_err());
+    }
+
+    #[test]
     fn redirects() {
         let from = "https://maven.neoforged.net/a/b";
         assert_eq!(redirect_target(from, "/c").as_deref(), Some("https://maven.neoforged.net/c"));
@@ -315,7 +357,7 @@ mod tests {
         assert!(e.msg.contains("不完整"));
         let e = save_stream(&b"abd"[..], &dest, 0, Some(&Checksum::Sha256("0".repeat(64))), &mut |_| {}).unwrap_err();
         assert!(e.msg.contains("SHA-256"));
-        assert!(!d.join("server.jar.part").exists(), "失敗要清掉 .part");
+        assert!(!fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".part")), "失敗要清掉 .part");
         assert_eq!(fs::read(&dest).unwrap(), b"abc", "失敗不能動到舊檔");
         fs::remove_dir_all(d).unwrap();
     }

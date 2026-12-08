@@ -25,13 +25,23 @@ fn read_list(dir: &Path, file: &str) -> Result<Vec<Value>> {
         }
     }
     let path = fs_safe::child(dir, Path::new(file))?;
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(UserError::new(format!("讀不到 {file}：{e}"))),
+    // 遊戲直接改寫這些檔，可能剛好讀到寫一半的內容：最多重讀 5 次（約半秒），仍不完整才算損壞。
+    let mut tries = 0;
+    let list: Value = loop {
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(UserError::new(format!("讀不到 {file}：{e}"))),
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(v) => break v,
+            Err(_) if tries < 5 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(_) => return Err(UserError::new(format!("{file} 格式損壞，請先修復；平台不會覆蓋"))),
+        }
     };
-    let list: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| UserError::new(format!("{file} 格式損壞，請先修復；平台不會覆蓋")))?;
     list.as_array()
         .filter(|a| {
             a.iter()

@@ -109,13 +109,24 @@ impl Hub {
     fn save(&self) -> Result<(), String> {
         let list: Vec<Value> = self.all().iter().map(Server::cfg).collect();
         let mut st = lock(&self.settings);
-        st.data.insert("servers".into(), Value::Array(list));
-        st.save().map_err(|e| format!("設定檔寫不進去：{e}"))
+        let old = st.data.insert("servers".into(), Value::Array(list));
+        if let Err(e) = st.save() {
+            if let Some(old) = old { st.data.insert("servers".into(), old); } else { st.data.remove("servers"); }
+            return Err(format!("設定檔寫不進去：{e}"));
+        }
+        Ok(())
+    }
+
+    fn save_server_cfg(&self, s: &Server, next: Value) -> Result<(), String> {
+        let old = s.cfg();
+        s.replace_cfg(next);
+        if let Err(e) = self.save() { s.replace_cfg(old); return Err(e); }
+        Ok(())
     }
 
     /// 還有伺服器在跑、在備份，或正在建服：平台不能關。
     pub fn busy(&self) -> bool {
-        lock(&self.java_work)["busy"]==true || self.all().iter().any(|s| s.alive() || s.backup_busy() || s.maintenance_busy()) || lock(&self.job).as_ref().is_some_and(|j| j.state == "running")
+        lock(&self.java_work)["busy"]==true || self.all().iter().any(|s| s.process_pending() || s.backup_busy() || s.maintenance_busy()) || lock(&self.job).as_ref().is_some_and(|j| j.state == "running")
     }
 
     pub fn preferences(&self) -> Value { lock(&self.settings).preferences() }
@@ -345,11 +356,17 @@ impl Hub {
         if s.busy() {
             return Err("這台還在執行或備份中，請先關機".into());
         }
-        lock(&self.servers).retain(|x| x.id() != s.id());
+        let index = { let mut list = lock(&self.servers); let index = list.iter().position(|x| x.id() == s.id()).ok_or("找不到這台伺服器")?; list.remove(index); index };
         let mut st=lock(&self.settings);
+        let old_preferences=st.data.get("preferences").cloned();
         if let Some(ids)=st.data.get_mut("preferences").and_then(|p|p.get_mut("auto_start")).and_then(Value::as_array_mut){ids.retain(|id|id!=&json!(s.id()));}
         drop(st);
-        self.save()
+        if let Err(e) = self.save() {
+            let mut list = lock(&self.servers); let index = index.min(list.len()); list.insert(index, s.clone()); drop(list);
+            if let Some(old) = old_preferences { lock(&self.settings).data.insert("preferences".into(), old); }
+            return Err(e);
+        }
+        Ok(())
     }
 
     fn save_settings(&self, body: &Value) -> crate::Result<Value> {
@@ -381,15 +398,14 @@ impl Hub {
         if let Some(v) = body.get("update_check") {
             let on = *v == json!(true);
             changes.insert("update_check".into(), json!(on));
-            if !on {
-                *lock(&self.update) = None;
-            }
         }
         let mut st = lock(&self.settings);
         let old = st.data.clone();
         st.data.extend(changes);
         if let Err(e) = st.save() { st.data = old; return Err(UserError::new(format!("設定檔寫不進去：{e}"))); }
-        let result=st.view();drop(st);for s in self.all(){self.apply_backup_policy(&s);}Ok(result)
+        let result=st.view();drop(st);
+        if body.get("update_check").is_some() && !self.update_enabled() { *lock(&self.update) = None; }
+        for s in self.all(){self.apply_backup_policy(&s);}Ok(result)
     }
 
     fn start(&self, s: &Server) -> Result<(), Blocked> {
@@ -427,8 +443,9 @@ impl Hub {
 
     /// 每台的小設定：圖示與顏色（開著也能改）、記憶體（要先關機）、關機後自動備份。
     fn server_settings(&self, s: &Server, body: &Value) -> Result<(), String> {
+        let mut next = s.cfg();
         if body.get("icon").is_some() || body.get("color").is_some() {
-            let cfg = s.cfg();
+            let cfg = next.clone();
             let icon = body.get("icon").unwrap_or(&cfg["icon"]);
             let color = body.get("color").unwrap_or(&cfg["color"]);
             if !icon.as_str().is_some_and(|i| ICON_IDS.contains(&i)) {
@@ -437,12 +454,10 @@ impl Hub {
             if !color.as_str().is_some_and(|c| ICON_COLORS.contains(&c)) {
                 return Err("沒有這個顏色，請重新選一個".into());
             }
-            let (icon, color) = (icon.clone(), color.clone());
-            s.set_cfg("icon", icon);
-            s.set_cfg("color", color);
-            self.save()?;
+            next["icon"] = icon.clone();
+            next["color"] = color.clone();
         }
-        if let Some(v) = body.get("ram_gb") {
+        let ram = if let Some(v) = body.get("ram_gb") {
             if s.busy() {
                 return Err("要先關機才能改記憶體".into());
             }
@@ -456,11 +471,26 @@ impl Hub {
             if !(1..=top).contains(&gb) {
                 return Err(format!("記憶體要在 1 到 {top} GB 之間"));
             }
-            launch::set_ram(&s.dir().join(bat_of(&s.cfg())), gb as u32).map_err(|e| e.msg)?;
-        }
+            Some(gb as u32)
+        } else { None };
         if let Some(v) = body.get("auto_backup") {
-            s.set_cfg("auto_backup", json!(*v == json!(true)));
-            self.save()?;
+            next["auto_backup"] = json!(*v == json!(true));
+        }
+        let script = s.dir().join(bat_of(&s.cfg()));
+        let original = if ram.is_some() {
+            Some((std::fs::read(&script).map_err(|e| format!("啟動檔讀不到：{e}"))?, std::fs::metadata(&script).map_err(|e| e.to_string())?.permissions()))
+        } else { None };
+        let result = (|| {
+            if let Some(gb) = ram { launch::set_ram(&script, gb).map_err(|e| e.msg)?; }
+            if next != s.cfg() { self.save_server_cfg(s, next)?; }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if let Some((bytes, permissions)) = original
+                && let Err(e) = crate::fs_safe::write_atomic(&script, &bytes).and_then(|_| std::fs::set_permissions(&script, permissions)) {
+                return Err(format!("{error}；啟動檔回復失敗：{e}，請保留 .bak 備份並人工還原"));
+            }
+            return Err(error);
         }
         Ok(())
     }
@@ -484,7 +514,6 @@ impl Hub {
             if req.get(field).is_none() { req[field]=prefs[key].clone(); }
         }
         if req["loader"]=="paper" { return self.start_paper_create(&req, Box::new(|url, dest, sum, size, progress| net::download_from(url, dest, Some(sum), Some(size), progress, &net::Source::Paper))); }
-        if req["java_path"].as_str()==Some(""){let found:Vec<_>=crate::java_install::installed_java(&self.data_dir,8).into_iter().filter(|(m,p)|java::java_major(p)==Some(*m)).collect();if !found.is_empty()&&let Ok(status)=self.catalog.java_status(req["version"].as_str().unwrap_or(""),&found)&&status["ok"]==true{req["java_path"]=status["path"].clone();}}
         let mut job = lock(&self.job);
         if job.as_ref().is_some_and(|j| j.state == "running") {
             return Err("已經在建立另一台了，請等它完成".into());
@@ -535,7 +564,7 @@ impl Hub {
     /// 畫面呼叫後端的唯一入口：路徑與回傳格式照 1.x 的 /api/…。
     pub fn call(self: &Arc<Self>, path: &str, body: &Value) -> Value {
         // 與 begin_update 共用一把鎖：更新前檢查與開服不會交錯。
-        let mutation = matches!(path, "/api/start"|"/api/stop"|"/api/force"|"/api/cmd"|"/api/create"|"/api/add"|"/api/remove"|"/api/backup"|"/api/restore"|"/api/reset-settings"|"/api/server-settings"|"/api/players/action"|"/api/eula"|"/api/mods/apply"|"/api/plugins/apply"|"/api/voice/apply"|"/api/voice/report"|"/api/voice/test_id"|"/api/java/install"|"/api/automation"|"/api/automation/cancel") || (path=="/api/settings" || path=="/api/properties") && body.as_object().is_some_and(|o| o.contains_key("values")||path=="/api/settings"&&!o.is_empty());
+        let mutation = matches!(path, "/api/start"|"/api/stop"|"/api/force"|"/api/cmd"|"/api/run"|"/api/address"|"/api/create"|"/api/add"|"/api/remove"|"/api/backup"|"/api/restore"|"/api/reset-settings"|"/api/server-settings"|"/api/players/action"|"/api/eula"|"/api/mods/apply"|"/api/plugins/apply"|"/api/voice/apply"|"/api/voice/report"|"/api/voice/test_id"|"/api/java/install"|"/api/automation"|"/api/automation/cancel") || (path=="/api/settings" || path=="/api/properties") && body.as_object().is_some_and(|o| o.contains_key("values")||path=="/api/settings"&&!o.is_empty());
         let guard = mutation.then(|| lock(&self.operation));
         if guard.as_ref().is_some_and(|g| **g) { return json!({"error":"平台正在更新，完成前不能變更設定或開服"}); }
         if mutation&&lock(&self.java_work)["busy"]==true&&!matches!(path,"/api/stop"|"/api/force"|"/api/cmd"|"/api/automation/cancel"){return json!({"error":"平台正在安裝 Java，請等完成再變更或開服"});}
@@ -564,8 +593,10 @@ impl Hub {
             }
             "/api/mc/java" => {
                 let prefs=self.preferences();
-                let mut found=match prefs["java_path"].as_str().filter(|s| !s.is_empty()) {Some(p)=>java::java_major(Path::new(p)).map(|v|vec![(v,PathBuf::from(p))]).unwrap_or_default(),None=>java::installed_javas()};
-                if prefs["java_path"].as_str().is_none_or(str::is_empty){found.extend(crate::java_install::installed_java(&self.data_dir,8).into_iter().filter(|(m,p)|java::java_major(p)==Some(*m)));}
+                let found = match prefs["java_path"].as_str().filter(|s| !s.is_empty()) {
+                    Some(p) => java::java_major(Path::new(p)).map(|v| vec![(v, PathBuf::from(p))]).unwrap_or_default(),
+                    None => java::available_javas(&self.data_dir),
+                };
                 self.catalog.java_status(body["version"].as_str().unwrap_or(""), &found).unwrap_or_else(user_err)
             }
             "/api/paper/catalog" => self.paper_catalog(body),
@@ -579,7 +610,7 @@ impl Hub {
         }
     }
 
-    fn call_server(&self, s: &Server, path: &str, body: &Value) -> Value {
+    fn call_server(self: &Arc<Self>, s: &Server, path: &str, body: &Value) -> Value {
         if crate::settings::inventory_only(&s.cfg()) && inventory_blocked(path, body) {
             return json!({"error": crate::settings::INVENTORY_ONLY_MSG});
         }
@@ -616,8 +647,8 @@ impl Hub {
             }
             "/api/info" => self.server_info(s),
             "/api/start" => {s.manual_start();self.start(s).map_or_else(blocked, |_| json!({"ok": true}))},
-            "/api/stop" => {s.cancel_restart();reply(s.stop())},
-            "/api/force" => {s.cancel_restart();reply(s.force_kill())},
+            "/api/stop" => {s.manual_stop();reply(s.stop())},
+            "/api/force" => {s.manual_stop();reply(s.force_kill())},
             "/api/backup" => {self.apply_backup_policy(s);reply(s.backup())},
             "/api/remove" => reply(self.remove(s)),
             "/api/eula" if body["agree"] != json!(true) => json!({"error": "要勾選同意才能繼續"}),
@@ -644,7 +675,7 @@ impl Hub {
                 } else if text.is_empty() {
                     Err("指令是空的".to_string())
                 } else {
-                    if text.trim_start_matches('/')=="stop"{s.cancel_restart();}
+                    if text.trim_start_matches('/')=="stop"{s.manual_stop();}
                     s.send(text)
                 };
                 if r.is_ok() {
@@ -656,8 +687,8 @@ impl Hub {
             p if p.starts_with("/api/voice/") => self.voice_api(s, p, body),
             "/api/address" => {
                 let a: String = crate::settings::py_str(body.get("address")).trim().chars().take(200).collect();
-                s.set_cfg("address", json!(a));
-                reply(self.save())
+                let mut next = s.cfg(); next["address"] = json!(a);
+                reply(self.save_server_cfg(s, next))
             }
             _ => json!({"error": "not found"}),
         }
@@ -694,6 +725,93 @@ fn random_hex(n: usize) -> String {
 mod tests {
     use super::*;
     use crate::fs_safe::tests::temp;
+
+    fn save_failure_fixture(name: &str) -> (Arc<Hub>, Server) {
+        let root = temp(name);
+        let srv = root.join("srv");
+        std::fs::create_dir_all(&srv).unwrap();
+        let hub = Hub::new(&root.join("data")).unwrap();
+        let server = hub.register(&srv, "fixture", "", "", None, "start.bat").unwrap();
+        hub.call("/api/settings", &json!({"preferences":{"auto_start":[server.id()]}}));
+        lock(&hub.settings).path = root.join("missing-parent/config.json");
+        (hub, server)
+    }
+
+    #[test]
+    fn failed_remove_preserves_server_and_auto_start_in_memory() {
+        let (hub, server) = save_failure_fixture("failed-remove");
+        let before = lock(&hub.settings).data.clone();
+        assert!(hub.call("/api/remove", &json!({"id":server.id()}))["error"].is_string());
+        assert!(hub.find(&json!(server.id())).is_some(), "failed removal must keep the visible server");
+        assert_eq!(lock(&hub.settings).data, before);
+    }
+
+    #[test]
+    fn failed_address_save_preserves_live_and_persisted_configuration() {
+        let (hub, server) = save_failure_fixture("failed-address");
+        let before = lock(&hub.settings).data.clone();
+        assert!(hub.call("/api/address", &json!({"id":server.id(),"address":"new.example"}))["error"].is_string());
+        assert_eq!(server.cfg()["address"], "");
+        assert_eq!(lock(&hub.settings).data, before);
+    }
+
+    #[test]
+    fn failed_server_settings_save_preserves_live_configuration() {
+        for (name, patch) in [("failed-icon", json!({"icon":"pig","color":"#5fd39a"})), ("failed-auto-backup", json!({"auto_backup":true}))] {
+            let (hub, server) = save_failure_fixture(name);
+            let before = server.cfg();
+            let mut body = patch;
+            body["id"] = json!(server.id());
+            assert!(hub.call("/api/server-settings", &body)["error"].is_string());
+            assert_eq!(server.cfg(), before);
+        }
+    }
+
+    #[test]
+    fn failed_settings_save_keeps_existing_update_notice() {
+        let (hub, _) = save_failure_fixture("failed-update-setting");
+        *lock(&hub.update) = Some("9.9.9".into());
+        assert!(hub.call("/api/settings", &json!({"update_check":false}))["error"].is_string());
+        assert!(hub.update_enabled());
+        assert_eq!(*lock(&hub.update), Some("9.9.9".into()));
+    }
+
+    #[test]
+    fn server_settings_rejects_invalid_batch_before_saving_any_field() {
+        let root = temp("invalid-server-settings-batch");
+        let hub = Hub::new(&root.join("data")).unwrap();
+        let server = hub.register(&root, "fixture", "", "", None, "start.bat").unwrap();
+        let before = std::fs::read(root.join("data/config.json")).unwrap();
+        let cfg = server.cfg();
+        assert!(hub.call("/api/server-settings", &json!({"id":server.id(),"icon":"pig","color":"#5fd39a","ram_gb":0}))["error"].is_string());
+        assert_eq!(server.cfg(), cfg);
+        assert_eq!(std::fs::read(root.join("data/config.json")).unwrap(), before);
+    }
+
+    #[test]
+    fn server_settings_reverts_ram_if_configuration_cannot_be_saved() {
+        let (hub, server) = save_failure_fixture("failed-server-settings-batch");
+        let script = server.dir().join("start.bat");
+        let before = b"java -Xms2G -Xmx2G -jar server.jar nogui\r\n";
+        std::fs::write(&script, before).unwrap();
+        let cfg = server.cfg();
+        assert!(hub.call("/api/server-settings", &json!({"id":server.id(),"ram_gb":1,"auto_backup":true}))["error"].is_string());
+        assert_eq!(server.cfg(), cfg);
+        assert_eq!(std::fs::read(&script).unwrap(), before);
+    }
+
+    #[test]
+    fn updater_blocks_address_and_saved_command_mutations() {
+        let root = temp("updater-mutations");
+        let hub = Hub::new(&root.join("data")).unwrap();
+        let server = hub.register(&root, "fixture", "", "", None, "start.bat").unwrap();
+        hub.begin_update().unwrap();
+        for (path, body) in [("/api/address", json!({"id":server.id(),"address":"new.example"})), ("/api/run", json!({"id":server.id(),"cmd":"time_day"}))] {
+            assert!(hub.call(path, &body)["error"].as_str().unwrap().contains("更新"), "{path} must use the update lock");
+        }
+        assert_eq!(server.cfg()["address"], "");
+        hub.finish_update();
+    }
 
     #[test]
     fn add_settings_remove_roundtrip() {

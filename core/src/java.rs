@@ -45,6 +45,9 @@ pub fn parse_java_major(out: &[u8]) -> Option<u32> {
 
 pub fn java_major(exe: &Path) -> Option<u32> {
     let out = platform::run_with_timeout(platform::command(exe).arg("-version"), Duration::from_secs(20))?;
+    if !out.status.success() {
+        return None;
+    }
     parse_java_major(&[out.stderr, out.stdout].concat())
 }
 
@@ -57,6 +60,22 @@ pub fn installed_javas() -> Vec<(u32, PathBuf)> {
         .filter(|p| seen.insert(if OS == Os::Win { p.to_string_lossy().to_lowercase().replace('/', "\\") } else { p.to_string_lossy().into_owned() }))
         .filter_map(|p| java_major(&p).filter(|&m| m > 0).map(|m| (m, p)))
         .collect()
+}
+
+pub fn available_javas(data_dir: &Path) -> Vec<(u32, PathBuf)> {
+    available_javas_with(installed_javas, || {
+        crate::java_install::installed_java(data_dir, 8).into_iter()
+            .filter(|(major, path)| java_major(path) == Some(*major)).collect()
+    })
+}
+
+fn available_javas_with(
+    system: impl FnOnce() -> Vec<(u32, PathBuf)>,
+    managed: impl FnOnce() -> Vec<(u32, PathBuf)>,
+) -> Vec<(u32, PathBuf)> {
+    let mut found = system();
+    found.extend(managed());
+    found
 }
 
 /// 夠用裡最接近需求的版本（太新的 Java 舊模組容易出問題）。
@@ -112,11 +131,12 @@ pub fn parse_java_home_list(text: &str) -> Vec<PathBuf> {
     const SUFFIX: &str = "/Contents/Home";
     text.lines()
         .filter_map(|line| {
-            let line = line.trim_end();
-            let end = line.strip_suffix(SUFFIX)?.len();
-            let b = line.as_bytes();
-            let start = (0..end.saturating_sub(1)).find(|&i| b[i] == b'/' && !b[i + 1].is_ascii_whitespace())?;
-            Some(PathBuf::from(format!("{}/bin/java", &line[start..])))
+            let line = line.trim();
+            let path = if line.starts_with('/') { line } else { line.rsplit_once("\" ")?.1.trim_start() };
+            if !path.starts_with('/') || !path.ends_with(SUFFIX) {
+                return None;
+            }
+            Some(Path::new(path).join("bin/java"))
         })
         .collect()
 }
@@ -148,8 +168,33 @@ mod tests {
         let text = "Matching Java Virtual Machines (2):\n    21.0.5 (arm64) \"Eclipse Adoptium\" - \"OpenJDK 21.0.5\" /Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home\n    17 (x86_64) \"A/B\" - \"x\" /Users/me/Library/Java/JavaVirtualMachines/jdk 17/Contents/Home  \n/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home\n";
         let got = parse_java_home_list(text);
         assert_eq!(got[0], PathBuf::from("/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home/bin/java"));
-        assert_eq!(got[1], PathBuf::from("/B\" - \"x\" /Users/me/Library/Java/JavaVirtualMachines/jdk 17/Contents/Home/bin/java"), "照 1.x 的比對規則：取最左邊的 /");
+        assert_eq!(got[1], PathBuf::from("/Users/me/Library/Java/JavaVirtualMachines/jdk 17/Contents/Home/bin/java"));
         assert_eq!(got.len(), 3);
+    }
+
+    #[test]
+    fn audit_regression_failed_java_process_is_not_a_valid_runtime() {
+        let root = crate::fs_safe::tests::temp("audit-java-failed-version");
+        let path = if OS == Os::Win { root.join("java.bat") } else { root.join("java") };
+        let script = if OS == Os::Win { "@echo off\r\necho openjdk version \"21.0.8\"\r\nexit /b 1\r\n" }
+            else { "#!/bin/sh\necho 'openjdk version \"21.0.8\"'\nexit 1\n" };
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(java_major(&path), None);
+    }
+
+    #[test]
+    fn audit_regression_create_prefers_closest_java_across_installation_locations() {
+        let found = available_javas_with(
+            || vec![(17, PathBuf::from("system-java"))],
+            || vec![(25, PathBuf::from("managed-java"))],
+        );
+        assert_eq!(best_java(Some(17), &found), Some((17, PathBuf::from("system-java"))));
+        assert_eq!(best_java(Some(21), &found), Some((25, PathBuf::from("managed-java"))));
     }
 
     /// 這台電腦實際找得到的 Java（只印出來，不判對錯）：cargo test -- --ignored --nocapture

@@ -97,6 +97,13 @@ pub struct Plan {
     notes: Value,
 }
 impl Plan {
+    pub(crate) fn check_server_properties(&self, expected: Option<&str>) -> Result<()> {
+        if self.expected.get("server.properties").map(String::as_str) != expected {
+            return Err(err("server.properties 已變更，請重新預覽語音設定。"));
+        }
+        Ok(())
+    }
+
     /// 呼叫端（插件／語音）附上給使用者看的說明，例如可選相依；不影響換檔內容。
     pub fn with_notes(mut self, notes: Value) -> Plan {
         self.notes = notes;
@@ -285,10 +292,13 @@ fn manifest_digest(dir: &Path, scope: Scope) -> Result<Option<String>> {
     use sha2::{Digest, Sha256};
     Ok(Some(Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect()))
 }
-/// 插件範圍的檔案集合：plugins 與停用區裡每個 JAR 的「名稱 → 大小:修改時間」。預覽後有人增刪 JAR，相依判斷就過期了。
+/// 影響預覽的其他檔案。插件追蹤 JAR 集合，語音追蹤決定遊戲／Query 埠及監聽位址的 server.properties。
 fn file_set(dir: &Path, scope: Scope) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
-    if scope != Scope::Plugins {
+    if scope == Scope::VoiceConfig {
+        if let Some(hash) = current(dir, "server.properties")? {
+            out.insert("server.properties".to_string(), hash);
+        }
         return Ok(out);
     }
     for folder in ["plugins", DISABLED_PLUGINS] {

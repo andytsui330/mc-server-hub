@@ -20,7 +20,7 @@ fn real_create_to_done() {
     });
     let loaders = std::env::var("MC_REAL_LOADERS").unwrap_or_else(|_| "vanilla,fabric".into());
     // 把常用埠佔住，驗證建服會自動避開
-    let _held: Vec<_> = [25565, 25566].iter().filter_map(|p| std::net::TcpListener::bind(("0.0.0.0", *p)).ok()).collect();
+    let _held: Vec<_> = [25565, 25566].iter().filter_map(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).ok()).collect();
     let mut used = Vec::new();
     for loader in loaders.split(',') {
         println!("== {version} {loader}");
@@ -32,6 +32,18 @@ fn real_create_to_done() {
         println!("   建好（{} 秒）：{made:?}", t.elapsed().as_secs());
         assert!(made.port > 25566 && !used.contains(&made.port));
         used.push(made.port);
+        // 第一次開機前就鎖本機，測試服不對區網開放；Forge／NeoForge 另外關掉區網廣播
+        std::fs::write(plan.target.join("server.properties"), format!("server-port={}\nserver-ip=127.0.0.1\n", made.port)).unwrap();
+        let lan_off: &[(&str, &str)] = match loader {
+            "forge" => &[("defaultconfigs/forge-server.toml", "[server]\nadvertiseDedicatedServerToLan = false\n")],
+            "neoforge" => &[("config/neoforge-server.toml", "advertiseDedicatedServerToLan = false\n"), ("config/neoforge-synced.toml", "advertiseDedicatedServerToLan = false\n")],
+            _ => &[],
+        };
+        for (rel, text) in lan_off {
+            let file = plan.target.join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
         let s = Server::new(json!({"id": loader, "name": plan.name, "dir": plan.target.display().to_string(), "bat": made.bat, "version": made.label, "loader": made.loader}));
         s.start(Some(made.java_need)).unwrap_or_else(|e| panic!("{loader} 開不了機：{e:?}"));
         let snap = wait(&s, |v| v["state"] == "running" || v["state"] == "stopped");

@@ -39,3 +39,27 @@ fn scheduled_restart_broadcasts_stops_and_waits_for_clean_exit() {
     assert!(Policy::parse(&json!({"crash_limit":0})).is_err());
     assert!(Policy::parse(&json!({"schedule_time":"25:00"})).is_err());
 }
+
+/// 取消一次倒數只取消那一次；之後真的當機仍要自動重開（2026-12-06 真服實測發現）。
+#[test]
+fn cancelling_a_countdown_keeps_crash_restart() {
+    let p = Policy { crash_enabled: true, schedule_enabled: true, ..Policy::default() };
+    let mut r = Runtime::default();
+    r.schedule(&p, 0, true);
+    r.cancel();
+    assert!(!r.pending());
+    r.exited(&p, 1, 1_000);
+    assert!(r.pending(), "{}", r.note);
+    // 使用者要求關機，或排程已送出關機後才取消：結束代碼異常也不重開。
+    let mut r = Runtime::default();
+    r.manual_stop();
+    r.cancel();
+    r.exited(&p, 1, 1_000);
+    assert!(!r.pending());
+    let mut r = Runtime::default();
+    r.schedule(&p, 0, true);
+    assert_eq!(r.tick(&p, 60_000, true, false), vec![Action::Stop]);
+    r.cancel();
+    r.exited(&p, 1, 61_000);
+    assert!(!r.pending());
+}

@@ -1,7 +1,7 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {api,type Reply} from './api';
 import {type Server} from './types';
-import {External,copyToClipboard} from './ui';
+import {External,copyToClipboard,isMac} from './ui';
 import type {VoiceEvidence,VoiceLayer,VoicePlanView,VoiceStatus} from './content-types';
 
 // 語音嚮導：五步，每步標明「在哪台電腦做」。進度一律從後端讀（已裝、設定檔、測試紀錄），
@@ -21,7 +21,6 @@ const layerState=(l?:VoiceLayer)=>l?.source==='user'&&(l.state==='ok'||l.state==
 const resultText={ok:'成功',failed:'失敗',not_tested:'沒測'} as const;
 const netText={this_computer:'從開服這台電腦',lan:'同一個區網',wan:'外網',unknown:'不確定（不算區網或外網）'} as const;
 const when=(ms?:number)=>ms?new Date(ms).toLocaleString('zh-TW',{hour12:false}):'';
-const isMac=typeof navigator!=='undefined'&&/Mac/i.test(navigator.userAgent);
 
 /** 依後端狀態算出還沒完成的第一步（重開頁面就從這裡接著做）。 */
 function firstOpen(st:VoiceStatus):Step{
@@ -41,23 +40,32 @@ export function VoicePanel({server,confirm,refresh,guard}:{server:Server;confirm
  const [draft,setDraft]=useState<Record<string,string>>({}),[endpoint,setEndpoint]=useState(server.address??''),[share,setShare]=useState<{text:string;test_id:string;note?:string}|null>(null);
  const [probe,setProbe]=useState({host:'',port:''}),[report,setReport]=useState({test_id:'',network:'unknown',endpoint:'',tested_at:'',player_test:'not_tested',two_way:'not_tested'});
  const mounted=useRef(true),seq=useRef(0),picked=useRef(false),errRef=useRef<HTMLDivElement>(null),planRef=useRef<HTMLHeadingElement>(null),stepRef=useRef<HTMLHeadingElement>(null);
+ const lastValues=useRef<NonNullable<VoiceStatus['config']>['values']>(undefined);
  const original=(k:string)=>st?.config?.values?.[k]??'';
  const dirty=!!st?.config&&Object.keys(draft).some(k=>draft[k]!==original(k));
  useEffect(()=>{guard(dirty,busy);return()=>guard(false,false)},[dirty,busy,guard]);
  useEffect(()=>{if(error)errRef.current?.focus()},[error]);
  useEffect(()=>{if(plan)planRef.current?.focus()},[plan]);
- const load=async()=>{const n=++seq.current;const r=await api<VoiceStatus>('/api/voice/status',{id:server.id});if(r.error)throw Error(r.error);if(!mounted.current||n!==seq.current)return;
-  setSt(r);setDraft(Object.fromEntries(['port','force_voice_chat','bind_address','voice_host'].map(k=>[k,r.config?.values?.[k]??''])));
+ const load=async(savedDraft:Record<string,string>={})=>{const n=++seq.current;const r=await api<VoiceStatus>('/api/voice/status',{id:server.id});if(r.error)throw Error(r.error);if(!mounted.current||n!==seq.current)return;
+  setSt(r);
+  if(r.config?.values){
+   const values=r.config.values,previous=lastValues.current;
+   lastValues.current=values;
+   setDraft(current=>Object.fromEntries(['port','force_voice_chat','bind_address','voice_host'].map(key=>{
+    const edited=current[key]!==undefined&&current[key]!== (previous?.[key]??'')&&current[key]!==savedDraft[key];
+    return [key,edited?current[key]:(values[key]??'')];
+   })));
+  }
   setProbe(p=>p.host||p.port?p:{host:r.config?.public_endpoint?.host??'',port:String(r.config?.public_endpoint?.port??r.config?.effective?.port??'')});
   setReport(p=>({...p,test_id:p.test_id&&r.test_ids?.includes(p.test_id)?p.test_id:(r.test_ids_current?.at(-1)??'')}));
   if(!picked.current){picked.current=true;setStep(firstOpen(r))}};
- const reload=()=>load().catch(e=>{if(mounted.current)setError(clean(e))});
+ const reload=(savedDraft?:Record<string,string>)=>load(savedDraft).catch(e=>{if(mounted.current)setError(clean(e))});
  useEffect(()=>{mounted.current=true;picked.current=false;void reload();return()=>{mounted.current=false}},[server.id]);
  // 換檔結束、開關機後重讀狀態（安裝結果、設定檔是否產生、這次開機的語音服務）。
  // 只有「這一頁按確認開始的換檔」結束時才顯示結果；別的工作（插件、Java）或舊訊息不會在這裡重播。
- const mark=`${server.maintenance?.busy}|${server.maintenance?.text??''}|${server.state}`,prior=useRef(mark),ours=useRef<'install'|'configure'|null>(null);
+ const mark=`${server.maintenance?.busy}|${server.maintenance?.text??''}|${server.state}`,prior=useRef(mark),ours=useRef<{action:'install'|'configure';draft:Record<string,string>}|null>(null);
  useEffect(()=>{if(prior.current!==mark&&!server.maintenance?.busy){const m=server.maintenance,a=ours.current;
-   if(a&&m){ours.current=null;if(m.ok===false&&m.text){setError(m.text);setRetry(()=>()=>preview(a))}else if(m.text)setMessage(m.text)}void reload()}prior.current=mark},[mark]);
+   if(a&&m){ours.current=null;if(m.ok===false&&m.text){setError(m.text);setRetry(()=>()=>preview(a.action))}else if(m.text)setMessage(m.text)}void reload(m?.ok===true?a?.draft:undefined)}prior.current=mark},[mark]);
  const task=async(fn:()=>Promise<void>,again?:()=>void)=>{setBusy(true);setError('');setMessage('');setRetry(null);try{await fn()}catch(e){if(mounted.current){setError(clean(e));if(again)setRetry(()=>again)}}finally{if(mounted.current)setBusy(false)}};
  const focusStep=useRef(false);
  useLayoutEffect(()=>{if(focusStep.current){focusStep.current=false;stepRef.current?.focus()}},[step]);
@@ -77,7 +85,9 @@ export function VoicePanel({server,confirm,refresh,guard}:{server:Server;confirm
    const r=await api<VoicePlanView>('/api/voice/plan',{id:server.id,action,...(action==='configure'?{values}:{})});if(r.error)throw Error(r.error);setPlan(r)},run);run()};
  const apply=async()=>{if(!plan)return;const p=plan,label=p.action==='install'?'安裝語音模組':'寫入語音設定';
   if(!await confirm(`確認${label}？`,p.action==='install'?'會從 Modrinth 下載並核對檔案，放進開服電腦的伺服器資料夾。請先確認伺服器已關機；裝好後要正常開機一次，語音設定檔才會產生。':'只改你選的語音設定，其他內容原樣保留，舊檔留在換檔備份。請先確認伺服器已關機；改完重開伺服器才生效，之前的連線檢查結果會失效。',`確認${label}`))return;
-  await task(async()=>{const r=await api('/api/voice/apply',{id:server.id,action:p.action,token:p.token,confirm:true});setPlan(null);if(r.error)throw Error(`${r.error}（請按「重試」重新產生變更清單再確認）`);ours.current=p.action;setMessage(`已開始${label}，完成後畫面會更新。`);refocus(p.action);await refresh()},()=>preview(p.action))};
+  await task(async()=>{const r=await api('/api/voice/apply',{id:server.id,action:p.action,token:p.token,confirm:true});setPlan(null);if(r.error)throw Error(`${r.error}（請按「重試」重新產生變更清單再確認）`);
+   const submitted=Object.fromEntries((p.notes?.changes??[]).map(({key})=>[key,draft[key]]));
+   ours.current={action:p.action,draft:submitted};setMessage(`已開始${label}，完成後畫面會更新。`);refocus(p.action);await refresh()},()=>preview(p.action))};
  const cancel=()=>{const a=plan?.action;setPlan(null);setMessage('已取消，沒有變更任何檔案');if(a)refocus(a)};
 
  const makeShare=()=>void task(async()=>{const t=await api<Reply&{test_id:string;note?:string}>('/api/voice/test_id',{id:server.id});if(t.error)throw Error(t.error);
@@ -133,7 +143,7 @@ export function VoicePanel({server,confirm,refresh,guard}:{server:Server;confirm
       {st.suggested_port&&String(st.suggested_port)!==draft.port&&<button className="lnk" onClick={()=>setDraft(d=>({...d,port:String(st.suggested_port)}))}>改用建議的 {st.suggested_port}</button>}
       <label className="manage-field"><span>強制語音<small>開啟後，沒裝語音模組的玩家會被擋在伺服器外。</small></span><select id="voice-force" value={draft.force_voice_chat??''} onChange={e=>setDraft(d=>({...d,force_voice_chat:e.target.value}))}>{!['true','false'].includes(draft.force_voice_chat??'')&&<option value={draft.force_voice_chat??''}>保留目前值：{draft.force_voice_chat||'未設定'}</option>}<option value="false">關（建議）</option><option value="true">開</option></select></label>
       <details><summary>進階：監聽位址與對外語音位址</summary>
-       <label className="manage-field"><span>監聽位址（bind_address）<small>留空＝跟 server.properties 的 server-ip；填 * 或這台電腦的一個 IP。</small></span><input id="voice-bind" value={draft.bind_address??''} onChange={e=>setDraft(d=>({...d,bind_address:e.target.value}))} spellCheck={false}/></label>
+       <label className="manage-field"><span>監聽位址（bind_address）<small>留空＝跟 server.properties 的 server-ip（server-ip 是 127.0.0.1 這類本機位址時，會改聽所有位址）；填 * 或這台電腦的一個 IP。</small></span><input id="voice-bind" value={draft.bind_address??''} onChange={e=>setDraft(d=>({...d,bind_address:e.target.value}))} spellCheck={false}/></label>
        <label className="manage-field"><span>對外語音位址（voice_host）<small>只有玩家要連的語音位址跟遊戲位址不同（例如轉發到別的埠）才填。</small></span><input id="voice-host" value={draft.voice_host??''} onChange={e=>setDraft(d=>({...d,voice_host:e.target.value}))} spellCheck={false}/></label>
       </details>
      </fieldset>

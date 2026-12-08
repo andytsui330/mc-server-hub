@@ -609,7 +609,15 @@ fn installed_svc_pins_client_version_and_odd_files_are_safe() {
     // server.properties 的 server-ip 也照 Java 解開（IPv6 會寫成 \:）
     let v6 = temp("v6");
     write(&v6, PAPER_CFG, b"port=24454\nbind_address=\n");
-    assert_eq!(voicechat::inspect_config(&v6, "paper", b"server-ip=\\:\\:1\n").unwrap()["effective"]["bind_address"], "::1");
+    assert_eq!(voicechat::inspect_config(&v6, "paper", b"server-ip=fd00\\:\\:1\n").unwrap()["effective"]["bind_address"], "fd00::1");
+    // server-ip 是本機位址、語音位址留空：SVC 會改聽所有位址，不能顯示成只聽本機（2026-12-07 真服實測）
+    for ip in ["127.0.0.1", "127.0.0.2", "localhost", "\\:\\:1"] {
+        let v = voicechat::inspect_config(&v6, "paper", format!("server-ip={ip}\n").as_bytes()).unwrap();
+        assert_eq!((v["effective"]["bind_address"].as_str(), v["effective"]["bind_source"].as_str()), (Some("*"), Some("wildcard")), "{ip}");
+        assert!(v["notes"].to_string().contains("所有位址"), "{v}");
+    }
+    write(&v6, PAPER_CFG, b"port=24454\nbind_address=127.0.0.1\n");
+    assert_eq!(voicechat::inspect_config(&v6, "paper", b"server-ip=127.0.0.1\n").unwrap()["effective"]["bind_address"], "127.0.0.1");
 
     // 萬用位址：0.0.0.0、:: 和 * 一樣算「所有位址」，和 Query 同埠就衝突；不同的明確 IP 不衝突
     let w = temp("wild");
@@ -666,4 +674,62 @@ fn hub_voice_apply_waits_for_stopped_server_and_finished_transactions() {
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(wait_idle(&h, &ida)["ok"], true);
     assert_eq!(read(&a, PAPER_CFG), b"port=24460\nbind_address=\nvoice_host=\nforce_voice_chat=false\n".to_vec());
+}
+
+#[test]
+fn voice_share_allows_game_tcp_and_voice_udp_to_have_the_same_port_number() {
+    use mc_hub_core::hub::Hub;
+    let h = Hub::new(&temp("hub 分享")).unwrap();
+    let a = hub_paper("分享同埠", true, Some(24454));
+    write(&a, PAPER_CFG, b"port=-1\n");
+    let properties = String::from_utf8(read(&a, "server.properties")).unwrap();
+    let port = properties.trim().trim_start_matches("server-port=");
+    let id = h.call("/api/add", &json!({"dir":a}))["id"].clone();
+    assert!(id.is_string());
+    // 令版本查詢先在本機檔案檢查停住，以驗證通過位址檢查且不連網。
+    write(&a, artifact_tx::DISABLED_PLUGINS, b"not a directory");
+    let reply = h.call("/api/voice/share", &json!({"id":id,"endpoint":format!("mc.example.test:{port}")}));
+    assert!(reply["error"].as_str().is_some_and(|e| e.contains(artifact_tx::DISABLED_PLUGINS)), "{reply}");
+}
+
+#[test]
+fn voice_config_rejects_query_port_changes_after_preview() {
+    let dir = temp("預覽後 Query 變更");
+    let original = b"port=24454\n";
+    write(&dir, PAPER_CFG, original);
+    write(&dir, "server.properties", b"server-port=25565\nenable-query=false\nquery.port=24460\n");
+    let plan = voicechat::plan_config(&dir, "paper", &json!({"values":{"port":24460}})).unwrap();
+    write(&dir, "server.properties", b"server-port=25565\nenable-query=true\nquery.port=24460\n");
+
+    assert!(artifact_tx::apply(&dir, &plan, no_download).is_err(), "舊預覽不能配置與 Query 衝突的語音埠");
+    assert_eq!(read(&dir, PAPER_CFG), original);
+    assert!(voicechat::plan_config(&dir, "paper", &json!({"values":{"port":24460}})).unwrap_err().msg.contains("Query"));
+}
+
+#[test]
+fn hub_voice_config_rechecks_other_servers_after_preview() {
+    use mc_hub_core::hub::Hub;
+    let hub = Hub::new(&temp("hub 跨服配置")).unwrap();
+    let a = hub_paper("跨服 A", true, Some(24454));
+    let b = hub_paper("跨服 B", true, Some(24455));
+    let original = read(&b, PAPER_CFG);
+    let ida = hub.call("/api/add", &json!({"dir":a}))["id"].clone();
+    let idb = hub.call("/api/add", &json!({"dir":b}))["id"].clone();
+    let preview = |id: &Value| {
+        let reply = hub.call("/api/voice/plan", &json!({"id":id,"action":"configure","values":{"port":24460}}));
+        reply["token"].as_str().unwrap_or_else(|| panic!("{reply}")).to_string()
+    };
+    let ta = preview(&ida);
+    let tb = preview(&idb);
+    let apply = |id: &Value, token: &str| {
+        hub.call("/api/voice/apply", &json!({"id":id,"action":"configure","token":token,"confirm":true}))
+    };
+
+    assert_eq!(apply(&ida, &ta)["ok"], true);
+    assert_eq!(wait_idle(&hub, &ida)["ok"], true);
+    let reply = apply(&idb, &tb);
+    let rejected = if reply["ok"] == true { wait_idle(&hub, &idb) } else { reply };
+    let reason = rejected["text"].as_str().or_else(|| rejected["error"].as_str()).unwrap_or("");
+    assert!(reason.contains("24460") && reason.contains("另一台"), "{rejected}");
+    assert_eq!(read(&b, PAPER_CFG), original);
 }

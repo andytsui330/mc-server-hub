@@ -29,9 +29,7 @@ impl Hub {
         if let Some(p) = prefs["java_path"].as_str().filter(|s| !s.is_empty()) {
             return java::java_major(Path::new(p)).map(|v| vec![(v, PathBuf::from(p))]).unwrap_or_default();
         }
-        let mut found = java::installed_javas();
-        found.extend(crate::java_install::installed_java(&self.data_dir, 8).into_iter().filter(|(m, p)| java::java_major(p) == Some(*m)));
-        found
+        java::available_javas(&self.data_dir)
     }
 
     /// `/api/paper/catalog`：沒帶遊戲版本回可選清單；帶了就查最新穩定 build、支援狀態、最低 Java，並發一個版本代號。唯讀。
@@ -110,7 +108,6 @@ impl Hub {
     fn run_paper_create(&self, plan: &create::Plan, token: &str, progress: &Mutex<Progress>, download: PaperDownload) {
         let used: Vec<u16> = self.all().iter().map(Server::port).collect();
         let found = plan.java_path.iter().filter_map(|p| java::java_major(p).map(|v| (v, p.clone()))).collect::<Vec<_>>();
-        let fresh = !plan.target.exists();
         let made = match create::create_paper_with(plan, progress, &used, &found, download) {
             Ok(m) => m,
             Err(e) => return self.finish_job("error", None, Some(e)),
@@ -120,10 +117,7 @@ impl Hub {
         let s = match self.register_with(&plan.target, &plan.name, &made.label, made.loader, Some(made.java_need), made.bat, &extra) {
             Ok(s) => s,
             Err(e) => {
-                if fresh {
-                    let _ = std::fs::remove_dir_all(&plan.target);
-                }
-                return self.finish_job("error", None, Some(UserError::new(format!("建立的伺服器沒能加入清單（{e}），已清掉這次建立的資料夾，可以直接再試一次"))));
+                return self.finish_job("error", None, Some(UserError::new(format!("建立的伺服器沒能加入清單（{e}）。已完成的檔案保留在「{}」，平台設定恢復後可用「加入現有伺服器」接管。", plan.target.display()))));
             }
         };
         lock(&self.paper_plans).remove(token);
@@ -253,6 +247,27 @@ mod tests {
         plan.java_path = Some(parent.join("not-java.exe"));
         assert!(hub.prepare_paper(&mut plan, &json!("t1")).unwrap_err().contains("Java"));
         assert!(plan.paper.is_none());
+    }
+
+    #[test]
+    fn audit_regression_keeps_finished_paper_files_when_registration_fails() {
+        let root = temp("audit-paper-register-fail");
+        let hub = Hub::new(&root.join("data")).unwrap();
+        lock(&hub.settings).path = root.join("missing-parent/config.json");
+        let ext = if platform::OS == platform::Os::Win { "bat" } else { "sh" };
+        let java = root.join(format!("fake-java.{ext}"));
+        fake_java(&java, "ready");
+        lock(&hub.paper_plans).insert("t".into(), (Instant::now(), release()));
+        let req = json!({"eula": true, "java_confirmed": true, "name": "server", "loader": "paper", "ram_gb": 2,
+            "parent": root, "version": "1.21.11", "paper_token": "t", "java_path": java});
+        hub.start_paper_create(&req, ok_download()).unwrap();
+        let job = wait_job(&hub, |_| {});
+        assert_eq!(job["state"], "error");
+        assert!(hub.all().is_empty());
+        assert!(lock(&hub.paper_plans).contains_key("t"));
+        let target = root.join("server");
+        assert_eq!(std::fs::read(target.join(release().jar_name())).unwrap(), JAR, "已完成檔案應保留，可之後接管");
+        assert!(job["error"].as_str().unwrap().contains(&*target.to_string_lossy()));
     }
 
     #[test]

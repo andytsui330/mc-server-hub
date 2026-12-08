@@ -535,3 +535,42 @@ fn updates_never_downgrade_and_check_legacy_identity() {
     assert!(e.msg.contains("身份"), "{}", e.msg);
     assert_eq!(fs::read(dir.join("plugins/Managed.jar")).unwrap(), v2);
 }
+
+#[test]
+fn update_check_keeps_ineligible_plugins_out_of_the_applyable_batch() {
+    let dir = temp("update-eligibility");
+    let mut managed = Vec::new();
+    let mut projects = Vec::new();
+    let mut releases = Vec::new();
+    for (name, id) in [("Ready", "Ready001"), ("Parked", "Parkd001"), ("Missing", "Missg001"), ("Edited", "Editd001")] {
+        let old = plugin_jar_bytes(name, "1");
+        let new = plugin_jar_bytes(name, "2");
+        let file = format!("{name}.jar");
+        let enabled = name != "Parked";
+        match name {
+            "Ready" => fs::write(dir.join("plugins").join(&file), &old).unwrap(),
+            "Parked" => {
+                let parked = dir.join(artifact_tx::DISABLED_PLUGINS);
+                fs::create_dir(&parked).unwrap();
+                fs::write(parked.join(&file), &old).unwrap();
+            }
+            "Edited" => fs::write(dir.join("plugins").join(&file), &new).unwrap(),
+            "Missing" => {}
+            _ => unreachable!(),
+        }
+        projects.push(project(id, "plugin", "required"));
+        releases.push(release(id, &format!("{id}v2"), "2026-02-01T00:00:00Z", &file, &new, json!([])));
+        managed.push(json!({"source":"modrinth","project_id":id,"version_id":format!("{id}v1"),"version_number":"1","title":name,"date_published":"2026-01-01T00:00:00Z",
+            "filename":file,"sha1":sha1_hex(&old),"size":old.len(),"identity":name,"enabled":enabled,"dependency":false,"dependencies":[]}));
+    }
+    let manifest = json!({"schema":1,"minecraft":"1.21.1","platform":"paper","managed":managed});
+    fs::write(dir.join(artifact_tx::PLUGIN_MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let (mut c, _) = client(projects, releases);
+    let rows = c.check_updates(&paper(), &dir).unwrap();
+    let ids: Vec<String> = rows.iter().filter(|r| r["error"].is_null()).map(|r| r["project_id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids, ["Ready001"], "{rows:?}");
+    assert!(c.plan_updates(&paper(), &ids, &dir).is_ok());
+    for id in ["Parkd001", "Missg001", "Editd001"] {
+        assert!(c.plan_updates(&paper(), &[id.into()], &dir).is_err());
+    }
+}

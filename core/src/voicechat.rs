@@ -459,6 +459,11 @@ fn evaluate(get: &dyn Fn(&str) -> Option<String>, exists: bool, props: &[u8]) ->
         Some(b) if b == "*" => ("*".to_string(), "wildcard"),
         Some(b) => (b, "config"),
         None => match &server_ip {
+            // SVC 本身的行為（2.6.22 Fabric、2.6.25 Bukkit 實測／反組譯）：server-ip 是本機位址時不沿用，改聽所有位址。
+            Some(ip) if ip.trim().eq_ignore_ascii_case("localhost") || ip.trim().parse::<std::net::IpAddr>().is_ok_and(|a| a.is_loopback()) => {
+                notes.push(format!("server-ip 是本機位址（{}），但語音監聽位址留空時，Simple Voice Chat 會改聽這台電腦的所有位址。只想在本機測試，請把監聽位址明確填成 127.0.0.1。", ip.trim()));
+                ("*".to_string(), "wildcard")
+            }
             Some(ip) => (ip.clone(), "server-ip"),
             None => ("*".to_string(), "wildcard"),
         },
@@ -630,8 +635,9 @@ pub fn plan_config(dir: &Path, loader: &str, changes: &Value) -> Result<artifact
         return Err(err("語音設定沒有變更。"));
     }
     let merged = |k: &str| wanted.iter().find(|(w, _)| *w == k).map(|(_, v)| v.clone()).or_else(|| current(k));
-    let props = crate::fs_safe::child(dir, Path::new("server.properties")).ok().and_then(|p| fs::read(p).ok()).unwrap_or_default();
-    let check = evaluate(&merged, true, &props);
+    let properties = read_config(dir, "server.properties")?;
+    let props = properties.as_deref().unwrap_or_default();
+    let check = evaluate(&merged, true, props);
     if let Some(c) = check["conflicts"].as_array().and_then(|a| a.first()) {
         return Err(err(c["text"].as_str().unwrap_or("語音埠衝突。")));
     }
@@ -639,7 +645,7 @@ pub fn plan_config(dir: &Path, loader: &str, changes: &Value) -> Result<artifact
     let others: Vec<u16> = changes["other_udp_ports"].as_array().into_iter().flatten().filter_map(Value::as_u64).filter(|p| *p <= 65535).map(|p| p as u16).collect();
     if others.contains(&port) {
         let mut avoid = others.clone();
-        avoid.extend(own_ports(&props));
+        avoid.extend(own_ports(props));
         let hint = next_free(port, &avoid).map_or_else(|| "目前找不到可用的埠".to_string(), |p| format!("建議改用 {p}"));
         return Err(err(format!("UDP 埠 {port} 已被這台電腦上另一台伺服器的語音或 Query 使用；{hint}。")));
     }
@@ -676,7 +682,9 @@ pub fn plan_config(dir: &Path, loader: &str, changes: &Value) -> Result<artifact
         "changes":changed.iter().map(|(k, v)| json!({"key":k,"from":current(k),"to":v})).collect::<Vec<_>>(),
         "effective":check["effective"],"public_endpoint":check["public_endpoint"],"notes":check["notes"],
         "warning":"只改上面這幾項，設定檔其他內容、註解與換行原樣保留；要先正常關機才會寫入，舊檔留在換檔備份，改完重開伺服器才生效。"});
-    Ok(artifact_tx::prepare(dir, artifact_tx::Scope::VoiceConfig, &[change], &state)?.with_notes(notes))
+    let plan = artifact_tx::prepare(dir, artifact_tx::Scope::VoiceConfig, &[change], &state)?;
+    plan.check_server_properties(properties.as_deref().map(sha256).as_deref())?;
+    Ok(plan.with_notes(notes))
 }
 
 /// `.mchub-voicechat.json`：不存在給新的 schema 1；格式不對或版本不支援就停止（只讀不寫）。

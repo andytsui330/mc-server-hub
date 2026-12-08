@@ -2,6 +2,7 @@ import {useEffect,useRef,useId,type ReactNode,type CSSProperties} from 'react';
 import {pixelArt} from './pixels';
 import {type Server,safeUrl} from './types';
 import {api} from './api';
+export const isMac=typeof navigator!=='undefined'&&/Mac/i.test(navigator.userAgent);
 export async function copyToClipboard(text:string){
   try {await navigator.clipboard.writeText(text);return true} catch {
     const textarea=document.createElement('textarea');

@@ -5,6 +5,7 @@ const {chromium}=require(process.env.MCHUB_PLAYWRIGHT||'playwright');
 const root=path.resolve(__dirname,'..'),data=fs.mkdtempSync(path.join(os.tmpdir(),'mchub-close-ask-'));
 const evidence=path.join(root,'target/close-ask-ui');fs.mkdirSync(evidence,{recursive:true});
 const exe=path.join(root,'target/release/mc-server-hub.exe');
+const {version}=require('../app/src-tauri/tauri.conf.json');
 const report={data,checks:[]},delay=ms=>new Promise(r=>setTimeout(r,ms));
 const pass=s=>{report.checks.push(s);console.log('PASS',s)};
 async function port(){const s=require('node:net').createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const n=s.address().port;await new Promise(r=>s.close(r));return n}
@@ -32,11 +33,11 @@ async function main(){
  fs.writeFileSync(path.join(data,'config.json'),JSON.stringify({servers:[],update_check:false,preferences:{close_action:'quit',channel:'beta'}}));
  try{
   await launch();
-  assert.equal(await page.locator('.brand small').innerText(),'v2.0.0');
+  await page.getByTitle('目前版本',{exact:true}).filter({hasText:`v${version}`}).waitFor();
   let p=await prefs();assert.equal(p.close_asked,false);assert.equal(p.channel,'stable');
   await page.locator('#nav-settings').click();await page.getByText('還沒選過：按 X 時會先問你一次。').waitFor();
-  await page.getByRole('button',{name:'更新',exact:true}).click();await page.getByText('目前版本 2.0.0',{exact:false}).waitFor();assert.equal(await page.getByLabel('更新頻道').count(),0);
-  await page.getByRole('button',{name:'關於',exact:true}).click();await page.getByText('MC 開服平台 2.0.0',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'更新',exact:true}).click();await page.getByText(`目前版本 ${version}`,{exact:false}).waitFor();assert.equal(await page.getByLabel('更新頻道').count(),0);
+  await page.getByRole('button',{name:'關於',exact:true}).click();await page.getByText(`MC 開服平台 ${version}`,{exact:true}).waitFor();
   await page.getByRole('button',{name:'一般',exact:true}).click();
   pass('舊設定（2.0.0 的 quit＋beta）：仍會詢問、頻道當穩定版且選項已隱藏；三處版本號讀自程式');
   // 情境一：不記住

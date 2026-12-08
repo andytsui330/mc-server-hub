@@ -13,6 +13,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -121,8 +122,31 @@ pub fn modloader_version(d: &Path) -> Option<(String, &'static str)> {
             return Some((mc, "NeoForge"));
         }
     }
+    subdirs_desc(&d.join("libraries/net/minecraftforge/forge")).iter().find_map(|n| forge_game_version(n).map(|mc| (mc, "Forge")))
+}
+
+fn forge_game_version(artifact: &str) -> Option<String> {
     static FORGE: LazyLock<Regex> = LazyLock::new(|| re(r"^(\d+(?:\.\d+)+)-[\d.]+$"));
-    subdirs_desc(&d.join("libraries/net/minecraftforge/forge")).iter().find_map(|n| FORGE.captures(n).map(|m| (m[1].to_string(), "Forge")))
+    FORGE.captures(artifact).map(|m| m[1].to_string())
+}
+
+/// 以啟動指令指定的安裝器參數檔辨識實際版本，舊的 libraries 殘留不影響判別。
+pub(crate) fn modloader_from_launch(cmd: &str) -> Option<(String, &'static str)> {
+    launch::sh_split(cmd)?.iter().filter_map(|word| word.strip_prefix('@')).find_map(|arg| {
+        let arg = arg.replace('\\', "/");
+        let mut parts = arg.trim_start_matches("./").split('/');
+        match (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()) {
+            ("libraries", "net", "minecraftforge", "forge", artifact, "win_args.txt" | "unix_args.txt", None) => {
+                forge_game_version(artifact).map(|mc| (mc, "Forge"))
+            }
+            ("libraries", "net", "neoforged", "neoforge", artifact, "win_args.txt" | "unix_args.txt", None) => {
+                let release = artifact.split('-').next()?;
+                mc_tuple(release)?;
+                neoforge_mc(release).map(|mc| (mc, "NeoForge"))
+            }
+            _ => None,
+        }
+    })
 }
 
 fn jars_in(d: &Path) -> Vec<PathBuf> {
@@ -137,11 +161,21 @@ fn jars_in(d: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// Forge／NeoForge 需要的 Java：先讀安裝器留下的官方伺服器檔（版本要相符），讀不到才照版本號推。
+pub(crate) fn modloader_java(d: &Path, mc: &str) -> Option<u32> {
+    jars_in(&d.join("libraries/net/minecraft/server").join(mc)).iter().find_map(|p| {
+        let v: Value = serde_json::from_slice(&Jar::open(p).ok()?.read("version.json").ok()??).ok()?;
+        (v["id"] == mc).then(|| v["java_version"].as_u64()).flatten().and_then(|n| u32::try_from(n).ok())
+    }).or_else(|| java::java_for_mc(mc))
+}
+
 /// 加入現有伺服器時，從 jar 或紀錄檔判斷遊戲版本、類型與需要的 Java；判斷不出來就留空。
 pub fn inspect_server(d: &Path) -> Value {
-    if let Some((mc, loader)) = modloader_version(d) {
+    let active = launch::find_bat(d, platform::OS).and_then(|script| launch::parse_launch(d, &script).ok())
+        .filter(|entry| entry.mode == launch::Mode::Direct).and_then(|entry| modloader_from_launch(&entry.cmd));
+    if let Some((mc, loader)) = active.or_else(|| modloader_version(d)) {
         // Forge／NeoForge：資料夾裡的 jar 不是伺服器本體，看 libraries 就夠
-        return json!({"version": mc, "java": java::java_for_mc(&mc), "loader": loader});
+        return json!({"version": mc, "java": modloader_java(d, &mc), "loader": loader});
     }
     let truthy = |v: &Value| !matches!(v, Value::Null | Value::Bool(false)) && v != &json!(0) && v != &json!("");
     let (mut version, mut java_v) = (Value::Null, Value::Null);
@@ -212,13 +246,28 @@ fn keep_installer_log(target: &Path, installer: &str, captured: &[String], log_d
     Ok(dest)
 }
 
+/// 把安裝器的輸出逐行交給 send；太長的一行只留開頭。
+fn installer_lines(mut reader: impl Read, mut send: impl FnMut(String)) {
+    let (mut lines, mut chunk) = (platform::LineSplitter::default(), vec![0u8; 16384]);
+    let text = |raw: &[u8]| platform::decode_text(raw).trim_end_matches(['\r', '\n']).to_string();
+    while let Ok(n) = reader.read(&mut chunk) {
+        if n == 0 {
+            break;
+        }
+        lines.feed(&chunk[..n], |raw, cut| send(text(raw) + if cut { " …（這一行太長，只保留開頭）" } else { "" }));
+    }
+    if !lines.pending.is_empty() {
+        send(text(&lines.pending));
+    }
+}
+
 /// 在伺服器資料夾裡跑 Forge／NeoForge 安裝器，成功後依它產生的 run 檔寫平台自己的啟動檔，回傳檔名。
 /// 失敗時把安裝紀錄留在 log_dir\installer-logs\ 並回白話錯誤（清資料夾由呼叫端負責）。
 pub fn install_modloader(
     target: &Path, java: &Path, installer: &Path, ram: u32, on_line: &mut dyn FnMut(&str), log_dir: &Path, timeout: Duration,
 ) -> Result<&'static str> {
     let name = installer.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let (mut reader, writer) = io::pipe().map_err(|e| UserError::new(format!("安裝器跑不起來：{e}")))?;
+    let (reader, writer) = io::pipe().map_err(|e| UserError::new(format!("安裝器跑不起來：{e}")))?;
     let mut cmd = platform::command(java);
     cmd.args(["-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-jar", &name, "--installServer"]).current_dir(target);
     let err_writer = writer.try_clone().map_err(|e| UserError::new(format!("安裝器跑不起來：{e}")))?;
@@ -226,22 +275,7 @@ pub fn install_modloader(
     let mut child = cmd.spawn().map_err(|e| UserError::new(format!("安裝器跑不起來：{e}")))?;
     drop(cmd); // 放掉這邊手上的管線寫入端，安裝器結束時讀取端才收得到結尾
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let (mut buf, mut chunk) = (Vec::new(), vec![0u8; 16384]);
-        while let Ok(n) = reader.read(&mut chunk) {
-            if n == 0 {
-                break;
-            }
-            buf.extend_from_slice(&chunk[..n]);
-            while let Some(i) = buf.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = buf.drain(..=i).collect();
-                let _ = tx.send(platform::decode_text(&line).trim_end_matches(['\r', '\n']).to_string());
-            }
-        }
-        if !buf.is_empty() {
-            let _ = tx.send(platform::decode_text(&buf).trim_end_matches(['\r', '\n']).to_string());
-        }
-    });
+    std::thread::spawn(move || installer_lines(reader, |line| drop(tx.send(line))));
     let deadline = Instant::now() + timeout;
     let (mut captured, mut killed, mut code, mut exited) = (Vec::<String>::new(), false, -1, None::<Instant>);
     loop {
@@ -341,9 +375,7 @@ pub fn plan(req: &Value) -> std::result::Result<Plan, String> {
     if matches!(loader, "forge" | "neoforge") && target.to_string_lossy().contains('!') {
         return Err("Forge／NeoForge 的存放路徑不能有驚嘆號 !，請換一個位置或名稱".into()); // Java 的 @參數檔與 jar 路徑遇到 ! 會出錯
     }
-    if target.exists() && (!target.is_dir() || fs::read_dir(&target).map_or(true, |mut d| d.next().is_some())) {
-        return Err(format!("「{}」已經有東西了，請換名稱或換位置，平台不會覆蓋既有資料", target.display()));
-    }
+    empty_target(&target).map_err(|e| e.msg)?;
     let version = req["version"].as_str().unwrap_or("").to_string();
     let java_path = req["java_path"].as_str().filter(|p| !p.is_empty()).map(PathBuf::from);
     if java_path.as_ref().is_some_and(|p| !p.is_absolute() || !p.is_file()) { return Err("Java 路徑不存在".into()); }
@@ -455,8 +487,9 @@ fn help_url(need: u32) -> String {
 }
 
 /// 從 25565 起找一個沒被其他伺服器登記、也沒被佔用的連接埠。
-pub fn free_port(used: &[u16]) -> u16 {
-    (25565..25700).find(|p| !used.contains(p) && launch::port_free(*p)).unwrap_or(25565)
+pub fn free_port(used: &[u16]) -> Result<u16> {
+    (25565..25700).find(|p| !used.contains(p) && launch::port_free(*p))
+        .ok_or_else(|| UserError::new("25565 到 25699 的連接埠都已使用，請先空出一個再建立伺服器。"))
 }
 
 /// 網址路徑用的百分比編碼（1.x 的 urllib quote）。
@@ -466,25 +499,61 @@ fn quote(s: &str) -> String {
         .collect()
 }
 
-/// 建一台新伺服器：下載、安裝、寫啟動檔、server.properties 與 EULA（使用者已在 plan 勾選）。
-/// 失敗時只清掉這次自己新建、原本不存在的資料夾。成功後由平台登記並第一次開機。
-pub fn create(plan: &Plan, cat: &Catalog, job: &Mutex<Progress>, log_dir: &Path, used_ports: &[u16]) -> Result<Made> {
-    let made = !plan.target.exists();
-    let r = create_inner(plan, cat, job, log_dir, used_ports);
-    if r.is_err() && made {
-        let _ = fs::remove_dir_all(&plan.target);
+fn empty_target(target: &Path) -> Result<bool> {
+    match fs::symlink_metadata(target) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Ok(meta) if meta.is_dir() && !crate::adopt::is_link(target)
+            && fs::read_dir(target).is_ok_and(|mut d| d.next().is_none()) => Ok(true),
+        _ => Err(UserError::new(format!("「{}」無法使用，請換名稱或換位置，平台不會覆蓋既有資料", target.display()))),
     }
-    r
 }
 
-fn create_inner(plan: &Plan, cat: &Catalog, job: &Mutex<Progress>, log_dir: &Path, used_ports: &[u16]) -> Result<Made> {
-    let set = |msg: &str, pct: Option<u32>| {
-        let mut j = job.lock().unwrap_or_else(|e| e.into_inner());
-        (j.msg, j.pct) = (msg.to_string(), pct);
+/// 先在同一個上層目錄準備全部檔案，成功後才放到使用者選的位置。
+fn stage_server(plan: &Plan, build: impl FnOnce(&Path) -> Result<Made>) -> Result<Made> {
+    static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+    let write_err = |e: io::Error| UserError::new(format!("建立失敗：資料寫不進去（{e}）。"));
+    let was_empty = empty_target(&plan.target)?;
+    fs::create_dir_all(&plan.parent).map_err(write_err)?;
+    if sys::disk_free(&plan.parent).is_some_and(|b| b < 2 << 30) {
+        return Err(UserError::new("硬碟空間不足 2 GB，請換一個位置。"));
+    }
+    let stage = loop {
+        let p = plan.parent.join(format!(".mchub-create-{}-{}", std::process::id(), NEXT_STAGE.fetch_add(1, Ordering::Relaxed)));
+        match fs::create_dir(&p) {
+            Ok(()) => break p,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(write_err(e)),
+        }
     };
-    let io_err = |e: io::Error| UserError::new(format!("建立失敗：連不上官方網站或資料寫不進去（{e}）。請確認網路後再試一次。"));
-    let bar = |label: &'static str| move |f: f64| set(label, Some((f * 100.0).round() as u32));
-    let (version, target) = (plan.version.as_str(), plan.target.as_path());
+    let result = (|| {
+        let made = build(&stage)?;
+        let is_empty = empty_target(&plan.target)?;
+        if is_empty && !was_empty {
+            return Err(UserError::new("建立時指定位置已出現其他資料夾，請換名稱或換位置。"));
+        }
+        if is_empty {
+            // 若已有檔案在等待期間寫入，remove_dir 會拒絕，不會刪掉內容。
+            fs::remove_dir(&plan.target).map_err(write_err)?;
+        }
+        if let Err(e) = fs::rename(&stage, &plan.target) {
+            if is_empty {
+                let _ = fs::create_dir(&plan.target);
+            }
+            return Err(write_err(e));
+        }
+        Ok(made)
+    })();
+    if let Err(mut error) = result {
+        if let Err(e) = fs::remove_dir_all(&stage) && e.kind() != io::ErrorKind::NotFound {
+            error.msg.push_str(&format!(" 暫存資料夾清理失敗：{}（{e}）。", stage.display()));
+        }
+        return Err(error);
+    }
+    result
+}
+
+/// 建一台新伺服器：下載、安裝、寫啟動檔、server.properties 與 EULA（使用者已在 plan 勾選）。
+pub fn create(plan: &Plan, cat: &Catalog, job: &Mutex<Progress>, log_dir: &Path, used_ports: &[u16]) -> Result<Made> {
     if plan.loader == "paper" {
         // 只用使用者確認的那支 Java，不自動換一支
         let found = plan.java_path.as_ref().and_then(|p| java::java_major(p).map(|v| vec![(v, p.clone())])).unwrap_or_default();
@@ -492,10 +561,22 @@ fn create_inner(plan: &Plan, cat: &Catalog, job: &Mutex<Progress>, log_dir: &Pat
             net::download_from(url, dest, Some(sum), Some(size), progress, &net::Source::Paper)
         });
     }
+    stage_server(plan, |target| create_inner(plan, cat, job, log_dir, used_ports, target))
+}
+
+fn create_inner(plan: &Plan, cat: &Catalog, job: &Mutex<Progress>, log_dir: &Path, used_ports: &[u16], target: &Path) -> Result<Made> {
+    let set = |msg: &str, pct: Option<u32>| {
+        let mut j = job.lock().unwrap_or_else(|e| e.into_inner());
+        (j.msg, j.pct) = (msg.to_string(), pct);
+    };
+    let io_err = |e: io::Error| UserError::new(format!("建立失敗：連不上官方網站或資料寫不進去（{e}）。請確認網路後再試一次。"));
+    let bar = |label: &'static str| move |f: f64| set(label, Some((f * 100.0).round() as u32));
+    let version = plan.version.as_str();
     set("讀取官方版本資料…", None);
     let meta = cat.version_meta(version)?;
     let need = java_need(&meta, version);
-    let found = plan.java_path.as_ref().map(|p| java::java_major(p).map(|v| vec![(v,p.clone())]).unwrap_or_default()).unwrap_or_else(java::installed_javas);
+    let found = plan.java_path.as_ref().map(|p| java::java_major(p).map(|v| vec![(v,p.clone())]).unwrap_or_default())
+        .unwrap_or_else(|| java::available_javas(log_dir));
     let Some((_, java)) = java::best_java(Some(need), &found) else {
         return Err(UserError {
             msg: format!("Minecraft {version} 需要 Java {need} 以上，電腦上沒有找到。請點下方按鈕下載安裝，裝好後再建立一次。"),
@@ -506,11 +587,6 @@ fn create_inner(plan: &Plan, cat: &Catalog, job: &Mutex<Progress>, log_dir: &Pat
     if !server.is_object() {
         return Err(UserError::new(format!("Minecraft {version} 官方沒有提供伺服器檔案，請選其他版本。")));
     }
-    fs::create_dir_all(&plan.parent).map_err(io_err)?;
-    if sys::disk_free(&plan.parent).is_some_and(|b| b < 2 << 30) {
-        return Err(UserError::new("硬碟空間不足 2 GB，請換一個位置。"));
-    }
-    fs::create_dir_all(target).map_err(io_err)?;
     let (jar, label, loader, mut bat) = match plan.loader {
         "vanilla" => {
             let want = server["sha1"].as_str().map(|s| Checksum::Sha1(s.to_string()));
@@ -570,7 +646,7 @@ fn create_inner(plan: &Plan, cat: &Catalog, job: &Mutex<Progress>, log_dir: &Pat
         }
     };
     set("寫入設定…", None);
-    let port = free_port(used_ports);
+    let port = free_port(used_ports)?;
     if let Some(jar) = jar {
         bat = platform::write_start_script(target, &java.display().to_string(), &format!("-Xms1G -Xmx{}G -jar {jar} nogui", plan.ram))?;
     }
@@ -580,7 +656,7 @@ fn create_inner(plan: &Plan, cat: &Catalog, job: &Mutex<Progress>, log_dir: &Pat
 }
 
 /// Paper：下載後端鎖定的 build（核對大小與 SHA-256），寫啟動檔、server.properties 與 EULA；不預裝插件。
-/// Java 不夠就不下載、不建資料夾；失敗時只清掉這次新建的資料夾。重試請傳同一份 plan.paper（同 build／SHA）。
+/// Java 不夠就不下載、不建資料夾。重試請傳同一份 plan.paper（同 build／SHA）。
 pub fn create_paper_with(
     plan: &Plan,
     job: &Mutex<Progress>,
@@ -603,20 +679,16 @@ pub fn create_paper_with(
             help_url: Some(help_url(need)),
         });
     };
-    let made = !plan.target.exists();
-    let r = paper_inner(plan, release, &java, job, used_ports, download);
-    if r.is_err() && made {
-        let _ = fs::remove_dir_all(&plan.target);
-    }
-    r
+    stage_server(plan, |target| paper_inner(plan.ram, release, &java, job, used_ports, target, download))
 }
 
 fn paper_inner(
-    plan: &Plan,
+    ram: u32,
     release: &PaperRelease,
     java: &Path,
     job: &Mutex<Progress>,
     used_ports: &[u16],
+    target: &Path,
     download: impl FnOnce(&str, &Path, &Checksum, u64, &mut dyn FnMut(f64)) -> Result<()>,
 ) -> Result<Made> {
     let set = |msg: &str, pct: Option<u32>| {
@@ -624,19 +696,13 @@ fn paper_inner(
         (j.msg, j.pct) = (msg.to_string(), pct);
     };
     let io_err = |e: io::Error| UserError::new(format!("建立失敗：資料寫不進去（{e}）。"));
-    let target = plan.target.as_path();
-    fs::create_dir_all(&plan.parent).map_err(io_err)?;
-    if sys::disk_free(&plan.parent).is_some_and(|b| b < 2 << 30) {
-        return Err(UserError::new("硬碟空間不足 2 GB，請換一個位置。"));
-    }
-    fs::create_dir_all(target).map_err(io_err)?;
     let jar = release.jar_name();
     let label = format!("下載 Paper {} build {}（PaperMC 官方，核對 SHA-256）…", release.minecraft, release.build);
     set(&label, None);
     paper::download_with(release, &target.join(&jar), &mut |f| set(&label, Some((f * 100.0).round() as u32)), download)?;
     set("寫入設定…", None);
-    let port = free_port(used_ports);
-    let bat = platform::write_start_script(target, &java.display().to_string(), &format!("-Xms1G -Xmx{}G -jar {jar} nogui", plan.ram))?;
+    let port = free_port(used_ports)?;
+    let bat = platform::write_start_script(target, &java.display().to_string(), &format!("-Xms1G -Xmx{ram}G -jar {jar} nogui"))?;
     fs::write(target.join("server.properties"), format!("server-port={port}\n")).map_err(io_err)?;
     launch::write_eula(target).map_err(io_err)?;
     Ok(Made { label: format!("{} · Paper", release.minecraft), loader: "Paper", java_need: release.java_min, bat, port, paper: Some(release.to_json()) })
@@ -779,6 +845,135 @@ mod tests {
     fn small_helpers() {
         assert_eq!(quote("1.21.1"), "1.21.1");
         assert_eq!(quote("a b/ç"), "a%20b/%C3%A7");
-        assert!(free_port(&[25565, 25566]) > 25566, "登記過的連接埠要跳過");
+        assert!(free_port(&[25565, 25566]).unwrap() > 25566, "登記過的連接埠要跳過");
+    }
+
+    fn audit_paper_plan(parent: &Path) -> Plan {
+        let mut p = plan(&json!({"eula": true, "java_confirmed": true, "name": "server", "loader": "paper",
+            "ram_gb": 2, "parent": parent, "version": "1.21.11"})).unwrap();
+        let sha256 = "a".repeat(64);
+        p.paper = Some(PaperRelease { minecraft: p.version.clone(), build: 7, channel: "STABLE".into(), support: "SUPPORTED".into(),
+            java_min: 21, url: format!("{}{sha256}/paper-1.21.11-7.jar", paper::ASSET_BASE), sha256, size: 10 });
+        p
+    }
+
+    #[test]
+    fn audit_regression_failed_create_leaves_preexisting_empty_target_reusable() {
+        let parent = temp("audit-create-empty");
+        fs::create_dir(parent.join("server")).unwrap();
+        let p = audit_paper_plan(&parent);
+        let result = create_paper_with(&p, &Mutex::default(), &[], &[(21, parent.join("java"))], |_, dest, _, _, _| {
+            fs::write(dest, b"unfinished").unwrap();
+            Err(UserError::new("fixture interrupted download"))
+        });
+        assert_eq!(result.unwrap_err().msg, "fixture interrupted download");
+        assert_eq!(fs::read_dir(&p.target).unwrap().count(), 0, "原本空目錄須能直接重試");
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1, "不留 staging");
+        let made = create_paper_with(&p, &Mutex::default(), &[], &[(21, parent.join("java"))], |_, dest, _, _, _| {
+            fs::write(dest, b"fully ready").unwrap();
+            Ok(())
+        }).unwrap();
+        assert_eq!(fs::read(p.target.join("paper-1.21.11-7.jar")).unwrap(), b"fully ready");
+        assert!(p.target.join(made.bat).is_file());
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1, "成功後只留下選定的資料夾");
+    }
+
+    #[test]
+    fn audit_regression_create_preserves_data_arriving_after_plan() {
+        let parent = temp("audit-create-late");
+        let p = audit_paper_plan(&parent);
+        fs::create_dir(&p.target).unwrap();
+        let settings = p.target.join("server.properties");
+        fs::write(&settings, b"original settings").unwrap();
+        let made = create_paper_with(&p, &Mutex::default(), &[], &[(21, parent.join("java"))], |_, dest, _, _, _| {
+            fs::write(dest, b"paper data").unwrap();
+            Ok(())
+        });
+        assert_eq!(fs::read(&settings).unwrap(), b"original settings");
+        assert!(made.is_err(), "目標資料夾出現既有資料，建立應失敗");
+    }
+
+    #[test]
+    fn audit_regression_create_preserves_data_arriving_during_download() {
+        let parent = temp("audit-create-mid-download");
+        let p = audit_paper_plan(&parent);
+        let settings = p.target.join("server.properties");
+        let made = create_paper_with(&p, &Mutex::default(), &[], &[(21, parent.join("java"))], |_, dest, _, _, _| {
+            fs::create_dir_all(&p.target).unwrap();
+            fs::write(&settings, b"outside operation").unwrap();
+            fs::write(dest, b"fixture").unwrap();
+            Ok(())
+        });
+        assert_eq!(fs::read(&settings).unwrap(), b"outside operation");
+        assert!(made.is_err(), "目標在下載期間出現既有資料，建立應失敗");
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1, "失敗後只留下其他程式的資料夾");
+    }
+
+    #[test]
+    fn audit_regression_adopts_modloader_from_actual_launch_entry() {
+        for (loader, active, other, mc, java) in [
+            ("Forge", "net/minecraftforge/forge/1.20.1-47.4.0", "net/minecraftforge/forge/1.21.1-52.1.0", "1.20.1", 17),
+            ("NeoForge", "net/neoforged/neoforge/21.1.260", "net/neoforged/neoforge/21.4.200", "1.21.1", 21),
+        ] {
+            let d = temp(loader);
+            let libraries = d.join("libraries");
+            let args = platform::args_file_name(platform::OS);
+            fs::create_dir_all(libraries.join(active)).unwrap();
+            fs::create_dir_all(libraries.join(other)).unwrap();
+            fs::write(libraries.join(active).join(args), "# args\n").unwrap();
+            platform::write_start_script(&d, "java", &format!("@user_jvm_args.txt @libraries/{active}/{args} nogui")).unwrap();
+            let adopted = crate::adopt::inspect(&d, None).unwrap();
+            assert_eq!(adopted["mode"], crate::adopt::MANAGED);
+            assert_eq!(adopted["loader"], loader);
+            assert_eq!(adopted["minecraft"], mc, "只以目前啟動檔選的版本為準");
+            assert_eq!(adopted["java_min"], java);
+            assert_eq!(inspect_server(&d), json!({"version": mc, "java": java, "loader": loader}));
+        }
+    }
+
+    #[test]
+    fn audit_regression_create_rejects_exhausted_port_range() {
+        let parent = temp("audit-create-ports");
+        let p = audit_paper_plan(&parent);
+        let used = (25565..25700).collect::<Vec<_>>();
+        let made = create_paper_with(&p, &Mutex::default(), &used, &[(21, parent.join("java"))], |_, dest, _, _, _| {
+            fs::write(dest, b"fixture").unwrap();
+            Ok(())
+        });
+        assert!(made.is_err(), "所有預設連接埠均已登記時，不應分配任何一個");
+        assert!(!p.target.exists());
+    }
+}
+
+#[cfg(test)]
+mod installer_output_tests {
+    use super::*;
+
+    fn lines(input: impl Read) -> Vec<String> {
+        let mut out = Vec::new();
+        installer_lines(input, |l| out.push(l));
+        out
+    }
+
+    #[test]
+    fn security_installer_line_without_newline_is_bounded() {
+        let flood = io::repeat(b'A').take(8 << 20).chain(&b"\nnext\r\n"[..]).chain(io::repeat(b'B').take(8 << 20));
+        let out = lines(flood);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[1], "next");
+        let longest = out.iter().map(String::len).max().unwrap();
+        assert!(longest <= platform::MAX_LINE_BYTES + 64, "single installer line kept {longest} bytes");
+    }
+
+    #[test]
+    fn installer_lines_are_kept_whole() {
+        let exact = "x".repeat(platform::MAX_LINE_BYTES);
+        let long = "下載".repeat(4000); // 跨過 16 KiB 讀取邊界、也超過單行上限
+        let text = format!("first\r\n\n{exact}\n{long}\n安裝完成\nlast");
+        let out = lines(text.as_bytes());
+        assert_eq!((out.len(), out[0].as_str(), out[1].as_str(), out[2].as_str()), (6, "first", "", exact.as_str()));
+        let kept = out[3].split(" …").next().unwrap();
+        assert!(kept.len() > platform::MAX_LINE_BYTES - 4 && long.starts_with(kept), "截斷不能切壞中文字");
+        assert_eq!(&out[4..], ["安裝完成", "last"]);
     }
 }

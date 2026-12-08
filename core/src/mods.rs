@@ -20,10 +20,12 @@ pub struct Modrinth<F> {
     fetch: F,
 }
 #[derive(Default)]
-struct Resolution {
+struct Resolution<'a> {
     selected: HashMap<String, String>,
     visiting: HashSet<String>,
     files: Vec<Value>,
+    installed: &'a [Value],
+    requested: &'a [String],
 }
 #[derive(Clone, Debug)]
 pub struct InstallPlan {
@@ -86,10 +88,7 @@ impl<F: FnMut(&str) -> Result<Value>> Modrinth<F> {
             let project = text(installed, "project_id")?;
             self.project(project)?;
             let newest = self.latest(target, project)?;
-            if newest["id"] != installed["version_id"]
-                && newest["date_published"].as_str().unwrap_or("")
-                    > installed["date_published"].as_str().unwrap_or("")
-            {
+            if newest["id"] != installed["version_id"] && published_after(&newest, installed) {
                 updates.push(json!({"project_id":project,"current_version_id":installed["version_id"],"version_id":newest["id"],"name":newest["name"]}));
             }
         }
@@ -107,7 +106,21 @@ impl<F: FnMut(&str) -> Result<Value>> Modrinth<F> {
                 return Err(err("只能更新本工具已安裝的模組。"));
             }
         }
-        self.plan(target, projects, dir)
+        let plan = self.plan(target, projects, dir)?;
+        let installed = entries(&plan.base)?;
+        for file in &plan.files {
+            let project = text(file, "project_id")?;
+            if let Some(current) = installed.iter().find(|e| e["project_id"] == project) {
+                if file["version_id"] == current["version_id"] {
+                    if projects.iter().any(|id| id == project) {
+                        return Err(err("選擇的模組已是目前可用的版本，請重新檢查更新。"));
+                    }
+                } else if !published_after(file, current) {
+                    return Err(err("有模組的可用版本沒有比已安裝的版本新或查不到發布日期，不會降版；請重新檢查更新。"));
+                }
+            }
+        }
+        Ok(plan)
     }
     fn project(&mut self, id: &str) -> Result<Value> {
         check_id(id)?;
@@ -158,7 +171,11 @@ impl<F: FnMut(&str) -> Result<Value>> Modrinth<F> {
         if version.is_some() && projects.len() != 1 {
             return Err(err("指定版本時一次只能安裝一個模組。"));
         }
-        let mut state = Resolution::default();
+        let mut state = Resolution {
+            installed: entries(&base)?,
+            requested: projects,
+            ..Resolution::default()
+        };
         for project in projects {
             self.resolve(target, Some(project), version, false, &mut state)?;
         }
@@ -185,10 +202,31 @@ impl<F: FnMut(&str) -> Result<Value>> Modrinth<F> {
         project: Option<&str>,
         version: Option<&str>,
         dependency: bool,
-        state: &mut Resolution,
+        state: &mut Resolution<'_>,
     ) -> Result<()> {
         if state.selected.len() + state.visiting.len() >= 100 {
             return Err(err("模組相依過多，請人工確認。"));
+        }
+        if dependency && let (Some(project), None) = (project, version) {
+            if state.visiting.contains(project) {
+                return Err(err("模組有循環相依，請人工確認。"));
+            }
+            if state.selected.contains_key(project) {
+                return Ok(());
+            }
+            // 未釘版的需求可沿用現有版本；明確要求換版的項目仍由原先的選版規則處理。
+            if !state.requested.iter().any(|id| id == project)
+                && let Some(installed) = state.installed.iter().find(|f| f["project_id"] == project)
+            {
+                state.visiting.insert(project.to_string());
+                self.resolve_dependencies(target, installed, state)?;
+                state.visiting.remove(project);
+                state.selected.insert(
+                    project.to_string(),
+                    text(installed, "version_id")?.to_string(),
+                );
+                return Ok(());
+            }
         }
         let v = if let Some(id) = version {
             check_id(id)?;
@@ -222,7 +260,23 @@ impl<F: FnMut(&str) -> Result<Value>> Modrinth<F> {
             };
         }
         state.visiting.insert(pid.clone());
-        let deps = v["dependencies"]
+        self.resolve_dependencies(target, &v, state)?;
+        let mut file = version_file(&v)?;
+        file["dependency"] = json!(dependency);
+        file["title"] = p["title"].clone();
+        state.visiting.remove(&pid);
+        state.selected.insert(pid, vid);
+        state.files.push(file);
+        Ok(())
+    }
+
+    fn resolve_dependencies(
+        &mut self,
+        target: &Target,
+        entry: &Value,
+        state: &mut Resolution<'_>,
+    ) -> Result<()> {
+        let deps = entry["dependencies"]
             .as_array()
             .ok_or_else(|| err("模組相依資料格式不對。"))?;
         for dep in deps {
@@ -243,12 +297,6 @@ impl<F: FnMut(&str) -> Result<Value>> Modrinth<F> {
                 _ => return Err(err("Modrinth 回傳不認得的相依類型。")),
             }
         }
-        let mut file = version_file(&v)?;
-        file["dependency"] = json!(dependency);
-        file["title"] = p["title"].clone();
-        state.visiting.remove(&pid);
-        state.selected.insert(pid, vid);
-        state.files.push(file);
         Ok(())
     }
 }
@@ -315,6 +363,12 @@ fn rank(v: &Value) -> u8 {
         Some("beta") => 2,
         _ => 1,
     }
+}
+fn published_after(candidate: &Value, installed: &Value) -> bool {
+    candidate["date_published"]
+        .as_str()
+        .zip(installed["date_published"].as_str())
+        .is_some_and(|(new, old)| !old.is_empty() && new > old)
 }
 fn encode(s: &str) -> String {
     let mut out = String::new();

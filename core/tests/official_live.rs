@@ -242,7 +242,9 @@ fn paper_svc_live_server() {
     let level = std::fs::read(dir.join("world/level.dat")).unwrap();
     assert!(!level.is_empty(), "第一次開機產生的 level.dat 是空的");
     println!("Paper {mc} 從零建服＋第一次開機 {} 秒", t.elapsed().as_secs());
-    // 之後的開機只綁本機（SVC 的 bind_address 留空時跟著 server-ip）
+    // 之後的開機只綁本機；SVC 遇到本機 server-ip 會改聽所有位址，所以語音位址要先明確寫好
+    std::fs::create_dir_all(dir.join("plugins/voicechat")).unwrap();
+    std::fs::write(dir.join("plugins/voicechat/voicechat-server.properties"), "bind_address=127.0.0.1\n").unwrap();
     set_property(&dir, "server-ip", "127.0.0.1");
     assert!(std::fs::read_to_string(dir.join("server.properties")).unwrap().lines().any(|l| l.trim() == "server-ip=127.0.0.1"), "server-ip 沒寫進去");
 

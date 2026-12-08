@@ -7,6 +7,10 @@ MC 開服平台 2.1 使用說明
 
 一、下載、安裝與升級
 --------------------
+玩家名單出現大量 Anonymous Player 時，請更新到 2.1.1：先正常關閉 Minecraft 伺服器，再到「設定 → 更新」安裝。
+若畫面無法操作，可關閉平台後下載新版安裝檔覆蓋安裝；不必解除安裝，不要刪除世界、玩家存檔或 usercache.json。
+此問題是玩家抽樣名單的顯示異常，不代表假人實體仍在線；是否仍有假人請在遊戲伺服器內確認。
+
 Windows：在 GitHub Releases 下載 MCServerHub-Setup-Windows.exe 和同版 SHA256SUMS.txt。
 先在 PowerShell 執行 Get-FileHash .\MCServerHub-Setup-Windows.exe -Algorithm SHA256，比對檢查碼。
 雙擊安裝檔，照畫面操作；程式裝在目前使用者的資料夾，不需管理員權限。

@@ -209,6 +209,50 @@ fn update_keeps_old_jar_in_backup_and_stale_plan_cannot_overwrite_local_edits() 
 }
 
 #[test]
+fn mod_update_rejects_older_release_after_upstream_withdraws_newer_versions() {
+    let dir = temp();
+    let mut installed = version("root", "r2", "installed.jar");
+    installed["date_published"] = json!("2026-02-01T00:00:00Z");
+    let plan = client(fixtures(vec![installed.clone()]))
+        .plan_install(&target(), "root", &dir)
+        .unwrap();
+    mods::apply_plan(&dir, &plan, download).unwrap();
+
+    let mut announced = version("root", "r3", "announced.jar");
+    announced["date_published"] = json!("2026-03-01T00:00:00Z");
+    assert_eq!(client(fixtures(vec![announced])).check_updates(&target(), &dir).unwrap()[0]["version_id"], "r3");
+
+    let mut withdrawn = client(fixtures(vec![version("root", "r1", "older.jar")]));
+    let failure = withdrawn.plan_updates(&target(), &["root".into()], &dir).unwrap_err();
+    assert!(failure.msg.contains("降版"), "{}", failure.msg);
+    assert_eq!(mods::list_installed(&dir).unwrap()["managed"][0]["version_id"], "r2");
+}
+
+#[test]
+fn new_mod_reuses_the_installed_version_of_an_unpinned_dependency() {
+    let dir = temp();
+    let mut existing = version("existing", "e1", "existing.jar");
+    existing["dependencies"] = json!([{"project_id":"dep","version_id":"d1","dependency_type":"required"}]);
+    let mut api = client(fixtures(vec![existing, version("dep", "d1", "dep.jar")]));
+    let plan = api.plan_install(&target(), "existing", &dir).unwrap();
+    mods::apply_plan(&dir, &plan, download).unwrap();
+
+    let mut addon = version("addon", "a1", "addon.jar");
+    addon["dependencies"] = json!([{"project_id":"dep","dependency_type":"required"}]);
+    let mut newer_dependency = version("dep", "d2", "dependency-new.jar");
+    newer_dependency["date_published"] = json!("2026-02-01T00:00:00Z");
+    let mut api = client(fixtures(vec![addon, newer_dependency]));
+    let plan = api.plan_install(&target(), "addon", &dir).unwrap();
+    assert_eq!(plan.to_json()["files"].as_array().unwrap().len(), 1);
+    mods::apply_plan(&dir, &plan, |url, dest, hash, size| {
+        assert!(url.ends_with("/addon.jar"), "{url}");
+        download(url, dest, hash, size)
+    }).unwrap();
+    assert_eq!(fs::read(dir.join("mods/dep.jar")).unwrap(), b"abc");
+    assert!(!dir.join("mods/dependency-new.jar").exists());
+}
+
+#[test]
 fn bad_download_hash_or_unknown_filename_collision_preserves_every_existing_file() {
     let dir = temp();
     let mut api = client(fixtures(vec![version("root", "r1", "root.jar")]));
