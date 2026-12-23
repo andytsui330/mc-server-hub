@@ -65,7 +65,8 @@ impl Op {
 #[derive(Clone, Debug, PartialEq)]
 enum Payload {
     None,
-    Download { url: String, sha1: String, size: u64 },
+    /// sha512 核對下載內容；sha1 是平台清單日後辨認檔案用的，也要相符。
+    Download { url: String, sha1: String, sha512: String, size: u64 },
     Local { path: PathBuf, sha256: String, size: u64 },
     Bytes(Vec<u8>),
     Parked { sha256: String, size: u64 },
@@ -181,7 +182,7 @@ fn parse_payload(scope: Scope, op: Op, v: &Value) -> Result<Payload> {
             if !url.starts_with("https://cdn.modrinth.com/data/") {
                 return Err(err("插件檔案不是 Modrinth 官方下載來源，已停止。"));
             }
-            Ok(Payload::Download { url: url.into(), sha1: hash(v, "sha1", 40)?, size: size(v)? })
+            Ok(Payload::Download { url: url.into(), sha1: hash(v, "sha1", 40)?, sha512: hash(v, "sha512", 128)?, size: size(v)? })
         }
         (Op::Replace, Some("local")) if scope == Scope::Plugins => {
             let path = PathBuf::from(v["path"].as_str().filter(|p| !p.is_empty()).ok_or_else(bad)?);
@@ -531,8 +532,9 @@ fn run(
         for (i, c) in plan.changes.iter().enumerate() {
             let dest = stage.join(i.to_string());
             let want = match &c.payload {
-                Payload::Download { url, sha1, size } => {
-                    download(url, &dest, &Checksum::Sha1(sha1.clone()), *size)?;
+                Payload::Download { url, sha1, sha512, size } => {
+                    download(url, &dest, &Checksum::Sha512(sha512.clone()), *size)?;
+                    crate::net::check_sha512(&dest, sha512, *size)?;
                     check_sha1(&dest, sha1, *size)?;
                     None
                 }

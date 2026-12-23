@@ -424,12 +424,13 @@ fn version_file(v: &Value) -> Result<Value> {
     if hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(err("Modrinth 缺少正確的 SHA-1 檢查碼，已停止。"));
     }
+    let sha512 = crate::net::modrinth_sha512(f)?;
     let size = f["size"]
         .as_u64()
         .filter(|s| *s > 0 && *s <= 2_147_483_648)
         .ok_or_else(|| err("模組檔案大小不合理。"))?;
     Ok(
-        json!({"project_id":v["project_id"],"version_id":v["id"],"name":v["name"],"version_number":v["version_number"],"date_published":v["date_published"],"filename":f["filename"],"url":url,"sha1":hash.to_ascii_lowercase(),"size":size,"dependencies":v["dependencies"]}),
+        json!({"project_id":v["project_id"],"version_id":v["id"],"name":v["name"],"version_number":v["version_number"],"date_published":v["date_published"],"filename":f["filename"],"url":url,"sha1":hash.to_ascii_lowercase(),"sha512":sha512,"size":size,"dependencies":v["dependencies"]}),
     )
 }
 fn no_links(path: &Path) -> Result<()> {
@@ -749,13 +750,14 @@ pub fn apply_plan(
     fs::create_dir(&stage).map_err(|_| err("無法建立模組暫存資料夾。"))?;
     for file in &plan.files {
         let dest = stage.join(text(file, "filename")?);
-        let checksum = Checksum::Sha1(text(file, "sha1")?.into());
+        let (sha512, size) = (text(file, "sha512")?, file["size"].as_u64().unwrap());
         download(
             text(file, "url")?,
             &dest,
-            &checksum,
-            file["size"].as_u64().unwrap(),
+            &Checksum::Sha512(sha512.into()),
+            size,
         )?;
+        crate::net::check_sha512(&dest, sha512, size)?;
         verify(&dest, file)?;
         fs::OpenOptions::new()
             .write(true)

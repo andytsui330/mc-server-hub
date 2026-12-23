@@ -1,7 +1,7 @@
 //! 下載：只連列名的官方網域、只走 HTTPS、轉址每一跳都重新檢查網域、核對檢查碼。
 use crate::{Result, UserError};
 use sha1::{Digest, Sha1};
-use sha2::Sha256;
+use sha2::{Sha256, Sha512};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::collections::HashMap;
@@ -170,6 +170,7 @@ pub fn fetch_json(url: &str, sha1: Option<&str>) -> Result<serde_json::Value> {
 pub enum Checksum {
     Sha1(String),
     Sha256(String),
+    Sha512(String),
 }
 
 /// 檢查碼只能防「下載壞掉」，防不了來源本身被換。
@@ -195,7 +196,7 @@ pub fn save_stream(mut r: impl Read, dest: &Path, total: u64, want: Option<&Chec
     }
     let (mut f, part) = opened.ok_or_else(|| UserError::new("無法建立下載暫存檔，已停止並保留原檔。"))?;
     let part = part.as_path();
-    let (mut s1, mut s256, mut got) = (Sha1::new(), Sha256::new(), 0u64);
+    let (mut s1, mut s256, mut s512, mut got) = (Sha1::new(), Sha256::new(), Sha512::new(), 0u64);
     let written = (|| -> std::io::Result<()> {
         let mut buf = vec![0u8; 256 * 1024];
         loop {
@@ -207,6 +208,7 @@ pub fn save_stream(mut r: impl Read, dest: &Path, total: u64, want: Option<&Chec
             f.write_all(&buf[..n])?;
             match want {
                 Some(Checksum::Sha256(_)) => s256.update(&buf[..n]),
+                Some(Checksum::Sha512(_)) => s512.update(&buf[..n]),
                 _ => s1.update(&buf[..n]),
             }
             got += n as u64;
@@ -226,12 +228,35 @@ pub fn save_stream(mut r: impl Read, dest: &Path, total: u64, want: Option<&Chec
     let (name, expect, actual) = match want {
         Some(Checksum::Sha1(w)) => ("SHA-1", w, hex(&s1.finalize())),
         Some(Checksum::Sha256(w)) => ("SHA-256", w, hex(&s256.finalize())),
+        Some(Checksum::Sha512(w)) => ("SHA-512", w, hex(&s512.finalize())),
         None => return fs::rename(part, dest).map_err(|e| UserError::new(format!("存不了下載的檔案：{e}"))),
     };
     if actual != expect.to_ascii_lowercase() {
         return fail(format!("下載的檔案核對不符（{name} 不一致），已刪除。請再試一次。"));
     }
     fs::rename(part, dest).map_err(|e| UserError::new(format!("存不了下載的檔案：{e}")))
+}
+
+/// Modrinth 檔案資料裡的 SHA-512。沒給或格式不對就停止，不退回較弱的 SHA-1。
+pub fn modrinth_sha512(file: &serde_json::Value) -> Result<String> {
+    file["hashes"]["sha512"].as_str().filter(|h| h.len() == 128 && h.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_ascii_lowercase)
+        .ok_or_else(|| UserError::new("Modrinth 沒有提供正確的 SHA-512 檢查碼，無法確認檔案是否完整，已停止下載。請稍後再試，或改到官方頁面手動處理。"))
+}
+
+/// 換檔前重讀暫存檔，再核對一次大小與 SHA-512。
+pub fn check_sha512(p: &Path, want: &str, size: u64) -> Result<()> {
+    let mut f = fs::File::open(p).map_err(|_| UserError::new("下載的檔案無法讀取。"))?;
+    let (mut sha, mut buf, mut n) = (Sha512::new(), vec![0u8; 65536], 0u64);
+    loop {
+        let k = f.read(&mut buf).map_err(|_| UserError::new("下載的檔案無法讀取。"))?;
+        if k == 0 { break; }
+        n += k as u64;
+        sha.update(&buf[..k]);
+    }
+    if n != size || hex(&sha.finalize()) != want {
+        return Err(UserError::new("下載檔案的大小或 SHA-512 與來源資料不符，已停止，沒有換檔。"));
+    }
+    Ok(())
 }
 
 /// 讀官方的 .sha1／.sha256 小檔（最多 200 bytes）。
@@ -357,8 +382,12 @@ mod tests {
         assert!(e.msg.contains("不完整"));
         let e = save_stream(&b"abd"[..], &dest, 0, Some(&Checksum::Sha256("0".repeat(64))), &mut |_| {}).unwrap_err();
         assert!(e.msg.contains("SHA-256"));
+        let sha512_abc = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f";
+        let e = save_stream(&b"abd"[..], &dest, 3, Some(&Checksum::Sha512(sha512_abc.into())), &mut |_| {}).unwrap_err();
+        assert!(e.msg.contains("SHA-512"));
         assert!(!fs::read_dir(&d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".part")), "失敗要清掉 .part");
         assert_eq!(fs::read(&dest).unwrap(), b"abc", "失敗不能動到舊檔");
+        save_stream(&b"abc"[..], &d.join("s512.jar"), 3, Some(&Checksum::Sha512(sha512_abc.to_uppercase())), &mut |_| {}).unwrap();
         fs::remove_dir_all(d).unwrap();
     }
 

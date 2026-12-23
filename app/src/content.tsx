@@ -13,7 +13,7 @@ const jarExample=typeof navigator!=='undefined'&&/Mac/i.test(navigator.userAgent
 const loadText:Record<LoadState,string>={loaded:'這次開機已載入',failed:'載入失敗',unconfirmed:'無法確認是否載入',pending_restart:'待重開後確認',starting:'開機中',not_started:'尚未由平台開機'};
 const runText:Record<RunState,string>={pending_restart:'有插件檔已換好，要重開伺服器才會載入。安裝或更新後第一次開機前，平台會先快照 plugins 資料夾與伺服器設定。',not_started:'這次平台還沒開過這台；插件有沒有載入成功，要開機後才知道。',ready:'',starting:'伺服器開機中，載入結果還在更新。',stopped_before_ready:'上次開機沒有完成（沒看到 Ready），插件載入結果無法確認。',log_rotated:'伺服器開著，但這次開機的訊息已超出平台保留的主控台紀錄，插件載入結果無法確認。'};
 const opText={replace:'放入或換新',park:'移到停用區',restore:'移回 plugins'};
-const applyText:Record<PlanKind,string>={install:'會先從 Modrinth 下載並核對 SHA-1，全部就緒才放進 plugins。',update:'會先下載並核對新版，全部就緒才換掉舊 JAR；舊檔留在換檔備份，插件資料不會被改回。',import:'會把你選的檔案複製進 plugins，原檔不動。',disable:'JAR 會移到停用區，插件的設定與資料留在原處。',enable:'JAR 會從停用區移回 plugins。'};
+const applyText:Record<PlanKind,string>={install:'會先從 Modrinth 下載並核對 SHA-512，全部就緒才放進 plugins。',update:'會先下載並核對新版，全部就緒才換掉舊 JAR；舊檔留在換檔備份，插件資料不會被改回。',import:'會把你選的檔案複製進 plugins，原檔不動。',disable:'JAR 會移到停用區，插件的設定與資料留在原處。',enable:'JAR 會從停用區移回 plugins。'};
 const mb=(n?:number|null)=>((n??0)/1048576).toFixed(1);
 const clean=(e:unknown)=>String(e).replace(/^Error: /,'');
 

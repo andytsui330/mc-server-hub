@@ -25,7 +25,8 @@
     "filename": "voicechat-bukkit-2.6.27.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/3Br8wxJY/voicechat-bukkit-2.6.27.jar",
     "hashes": {
-     "sha1": "1e367706440cbcb6c380d54527dc4f3c66443cf1"
+     "sha1": "1e367706440cbcb6c380d54527dc4f3c66443cf1",
+     "sha512": "9d55c64e79289da87b6c51295124477b4061f5820bd68370c1f6b82137c7ca19d5db7bc05828f12091f23c6ddf1b328b8c5018d4df85fa7c3ddacc6f8f114abe"
     },
     "size": 940342,
     "primary": true
@@ -95,7 +96,8 @@
     "filename": "voicechat-fabric-1.21.1-2.6.27.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/dyhq1XyO/voicechat-fabric-1.21.1-2.6.27.jar",
     "hashes": {
-     "sha1": "0b078093df28328d8faa0dc6495969bab5c75707"
+     "sha1": "0b078093df28328d8faa0dc6495969bab5c75707",
+     "sha512": "4ab4e18279bb17b999d67271f45e6eccaaf30b5c86a27693860eaf8dd8d3d3b26030aabcbcfcc51d87b9a28169d753ce96cc8a9e0ceba3619aee9fd1ffc9413c"
     },
     "size": 5389006,
     "primary": true
@@ -128,7 +130,8 @@
     "filename": "voicechat-bukkit-2.6.26.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/CxMI5WBR/voicechat-bukkit-2.6.26.jar",
     "hashes": {
-     "sha1": "78da2fe241051042e91032045e546a7e3cbdfa1b"
+     "sha1": "78da2fe241051042e91032045e546a7e3cbdfa1b",
+     "sha512": "4b209cd193a897e45a25b5569fdf3a35df51154b3a5a0c7e5f0130ea57a151ca45182698aff59aad88d614f2493520527616fbc3ce0e6da1ea923924f8921786"
     },
     "size": 939783,
     "primary": true
@@ -157,7 +160,8 @@
     "filename": "voicechat-velocity-2.6.26.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/Ue35nhwF/voicechat-velocity-2.6.26.jar",
     "hashes": {
-     "sha1": "ed73c2f1c006f78ce1616dd7cd6c01e0f4f1b9e1"
+     "sha1": "ed73c2f1c006f78ce1616dd7cd6c01e0f4f1b9e1",
+     "sha512": "2cea2bbee82d287a895ab925ed9f68c53b7c2c4f980612e5ddaafa88a582572f15039f65bb075425732af64af7e977991829fa6fac3f5f30485b5d6eee8afdeb"
     },
     "size": 106297,
     "primary": true
@@ -227,7 +231,8 @@
     "filename": "voicechat-fabric-1.21.1-2.6.26.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/zdIS5aiv/voicechat-fabric-1.21.1-2.6.26.jar",
     "hashes": {
-     "sha1": "df902c43f1c69af157b099d64d9fb9c98e4cc561"
+     "sha1": "df902c43f1c69af157b099d64d9fb9c98e4cc561",
+     "sha512": "6205b0f1d07e1ea81c9885bad15bc7cc4b7b2100a00ba9b6b6fef343962f8b56483fc91675b306d83c1214260040c680f432ffc59350d48a1221ada1f68bd4b4"
     },
     "size": 5388866,
     "primary": true
@@ -260,7 +265,8 @@
     "filename": "voicechat-bukkit-2.6.25.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/5OqsnSs7/voicechat-bukkit-2.6.25.jar",
     "hashes": {
-     "sha1": "7e1113545d931e5a188a21d0ef806371f13813ea"
+     "sha1": "7e1113545d931e5a188a21d0ef806371f13813ea",
+     "sha512": "2d756e38825428e5bcb00b4dd87773bff6d07ffb4c54d33b9f34de46bf517cc1951ffa0ef3732611753f9b1f9e17add3bec1cec5c113a4e903a0fbd10be2fcd6"
     },
     "size": 939410,
     "primary": true
@@ -330,7 +336,8 @@
     "filename": "voicechat-fabric-1.21.1-2.6.25.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/TpkODIVZ/voicechat-fabric-1.21.1-2.6.25.jar",
     "hashes": {
-     "sha1": "6787627a52c08950879ac28f2edd6750fb46bb0e"
+     "sha1": "6787627a52c08950879ac28f2edd6750fb46bb0e",
+     "sha512": "ca7b14f20e848eea73ec92cb2928b316740bbfb70ad1656b78cfff0b1501d09b1258c961ba64901f61633ab7563de6ba74f64fe11e14fbdcbbf18a60e28c0da2"
     },
     "size": 5388094,
     "primary": true
@@ -363,7 +370,8 @@
     "filename": "voicechat-bukkit-2.6.24.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/EJth3OAr/voicechat-bukkit-2.6.24.jar",
     "hashes": {
-     "sha1": "bdc44827f53e392800935452dc2c6e6e20f378d4"
+     "sha1": "bdc44827f53e392800935452dc2c6e6e20f378d4",
+     "sha512": "7f1d5765e79cd42616f14f40322d1171a8505e1116dfff71c7bd0e59af9d255c06f70a68a5b622015c0407d40c80e70298c172992007ff339cedcef0116fec42"
     },
     "size": 939426,
     "primary": true
@@ -433,7 +441,8 @@
     "filename": "voicechat-fabric-1.21.1-2.6.24.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/6PKCVne5/voicechat-fabric-1.21.1-2.6.24.jar",
     "hashes": {
-     "sha1": "5abe8af0b85acc94506caa0a36ccc59836956dd2"
+     "sha1": "5abe8af0b85acc94506caa0a36ccc59836956dd2",
+     "sha512": "a708962875ef3beafe4eeeea0d7984c1d810fce23544e1615f51d0f5900e2d65633056bf62b793bc9486ea0ef117d34b18d5cac461870e35677c51c979519eda"
     },
     "size": 5386871,
     "primary": true
@@ -466,7 +475,8 @@
     "filename": "voicechat-bukkit-2.6.23.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/IhqyykOv/voicechat-bukkit-2.6.23.jar",
     "hashes": {
-     "sha1": "52da2a64287b7a495e6bb59c7756e83603104b66"
+     "sha1": "52da2a64287b7a495e6bb59c7756e83603104b66",
+     "sha512": "3f01340bb29e03c0ba3ebb250b461bea6503a76544c9468fb228738a04fe9c21bfee83b5606e9b403c2b0587da9ad8d08687f6442e0dee392bf6010697641d96"
     },
     "size": 939356,
     "primary": true
@@ -536,7 +546,8 @@
     "filename": "voicechat-fabric-1.21.1-2.6.23.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/IuO0uiwO/voicechat-fabric-1.21.1-2.6.23.jar",
     "hashes": {
-     "sha1": "b4b0f4a41aeae98098849e80a4b499f42ce01ca3"
+     "sha1": "b4b0f4a41aeae98098849e80a4b499f42ce01ca3",
+     "sha512": "1bdf8f7c21b510742dd10cc386846e4ffffd15f05aeca745f264324376bca2cf565b2b7169835924a15775caa05074fa9f93ffcbafe88139d2c6ddebe04b927e"
     },
     "size": 5373534,
     "primary": true
@@ -606,7 +617,8 @@
     "filename": "voicechat-fabric-1.21.1-2.6.22.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/VS5X7jZd/voicechat-fabric-1.21.1-2.6.22.jar",
     "hashes": {
-     "sha1": "2b3f229ed746955b756807a92e09e9a32d636776"
+     "sha1": "2b3f229ed746955b756807a92e09e9a32d636776",
+     "sha512": "c44e69400ac7349ad6d4699263bde4d87359e03233c31a872eb02542658cfc73a185b46e4361c54cb1ac029a2991bd8eb4d4ea59b1c3e3b43f234087520b325a"
     },
     "size": 5369475,
     "primary": true
@@ -639,7 +651,8 @@
     "filename": "voicechat-bukkit-2.6.21.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/62MVmInV/voicechat-bukkit-2.6.21.jar",
     "hashes": {
-     "sha1": "9633e96b42eab266087ccfec8d1d1b29611dcb2b"
+     "sha1": "9633e96b42eab266087ccfec8d1d1b29611dcb2b",
+     "sha512": "12a0ff0240e12bda82c10f2277c7bf3016c2a1833f8e73f338a61601cb555a2b18832041c902c81c4f8dd781993994fbd60d0336f443d92ff887933141a6f5a7"
     },
     "size": 939287,
     "primary": true
@@ -709,7 +722,8 @@
     "filename": "voicechat-fabric-1.21.1-2.6.21.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/jd1cFrJn/voicechat-fabric-1.21.1-2.6.21.jar",
     "hashes": {
-     "sha1": "101515616e310c671f04b89d0908857ebc55bf53"
+     "sha1": "101515616e310c671f04b89d0908857ebc55bf53",
+     "sha512": "55998d6042cafa542d58af1b798dfd525dd1f3300c87456802755b2339390f3decf548496f6b82c76c115c599bbde4f5cd93970c0e59d88f1666061de5ea56f6"
     },
     "size": 5364892,
     "primary": true
@@ -749,7 +763,8 @@
     "filename": "voicechat-neoforge-1.21.1-2.6.21.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/dbzBkplC/voicechat-neoforge-1.21.1-2.6.21.jar",
     "hashes": {
-     "sha1": "f72eff26b1156fdce12ef18c5792c48a54340142"
+     "sha1": "f72eff26b1156fdce12ef18c5792c48a54340142",
+     "sha512": "85b39efaab7f9b8aabd78d8a5eb80bd6964c4a3f737f6e1327d7864726e4ad1319ce51f121fb6fe2be5b3b761c51af2591b66348c4404610dc03fc458a8ea007"
     },
     "size": 4913870,
     "primary": true
@@ -782,7 +797,8 @@
     "filename": "voicechat-bukkit-2.6.20.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/7wUBXQ5w/voicechat-bukkit-2.6.20.jar",
     "hashes": {
-     "sha1": "3d02324ee4dcc40ba9501cf889e14373e419cfbb"
+     "sha1": "3d02324ee4dcc40ba9501cf889e14373e419cfbb",
+     "sha512": "b4966ca5079481e1ca84c3dcde83ff133a2c64e816636abbd91178646e01b99a2293c2a925f0676549ee4278e4ae767908c7d2d9ce81fcfd0a87c09326db3eea"
     },
     "size": 938745,
     "primary": true
@@ -852,7 +868,8 @@
     "filename": "voicechat-fabric-1.21.1-2.6.20.jar",
     "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/IttovdN3/voicechat-fabric-1.21.1-2.6.20.jar",
     "hashes": {
-     "sha1": "82e475b258bd887e03d6d93d6564fa5ea869c6ee"
+     "sha1": "82e475b258bd887e03d6d93d6564fa5ea869c6ee",
+     "sha512": "3cd1511b1413f3ced162718eb7963f99cf00fa06d6fb9ad743e5afecf7a82e2793f5e9e7ba08d227c9245be52178521545c1b3839e45a7530a2486c4f97f79d0"
     },
     "size": 5361828,
     "primary": true

@@ -33,6 +33,9 @@ fn sha1(b: &[u8]) -> String {
     use sha1::Sha1;
     Sha1::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
+fn sha512(b: &[u8]) -> String {
+    sha2::Sha512::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+}
 /// 測試伺服器：plugins/a.jar、plugins/b.jar、一個未管理的 Other.jar 與既有清單。
 fn server(tag: &str) -> (PathBuf, PathBuf) {
     let root = temp(tag);
@@ -219,7 +222,7 @@ fn failure_after_first_swap_restores_prior_files() {
     let dl = [replace(
         "plugins/d.jar",
         None,
-        json!({"kind":"download","url":"https://cdn.modrinth.com/data/AABBCCDD/versions/EEFFGGHH/d.jar","sha1":sha1(b"new-d"),"size":5}),
+        json!({"kind":"download","url":"https://cdn.modrinth.com/data/AABBCCDD/versions/EEFFGGHH/d.jar","sha1":sha1(b"new-d"),"sha512":sha512(b"new-d"),"size":5}),
     )];
     let plan = artifact_tx::prepare(&srv, Scope::Plugins, &dl, &manifest(3)).unwrap();
     let err = artifact_tx::apply(&srv, &plan, |_: &str, _: &Path, _: &Checksum, _: u64| -> Result<()> {
@@ -239,11 +242,24 @@ fn failure_after_first_swap_restores_prior_files() {
     .unwrap_err();
     assert_eq!(snapshot(&srv, true), before);
 
+    // 大小與 SHA-1 都對、只有 SHA-512 不符：一樣不換檔
+    let mut wrong = dl[0].clone();
+    wrong["payload"]["sha512"] = json!(sha512(b"other"));
+    let plan = artifact_tx::prepare(&srv, Scope::Plugins, &[wrong], &manifest(3)).unwrap();
+    let e = artifact_tx::apply(&srv, &plan, |_: &str, dest: &Path, _: &Checksum, _: u64| -> Result<()> {
+        fs::write(dest, b"new-d").unwrap();
+        Ok(())
+    })
+    .unwrap_err();
+    assert!(e.msg.contains("SHA-512"), "{}", e.msg);
+    assert_eq!(snapshot(&srv, true), before);
+    artifact_tx::ensure_safe(&srv).unwrap();
+
     // 正常下載可完成；之後換檔途中還原失敗則保持阻擋狀態
     let plan = artifact_tx::prepare(&srv, Scope::Plugins, &dl, &manifest(3)).unwrap();
     let out = artifact_tx::apply(&srv, &plan, |url: &str, dest: &Path, sum: &Checksum, size: u64| -> Result<()> {
         assert!(url.starts_with("https://cdn.modrinth.com/data/"));
-        assert!(matches!(sum, Checksum::Sha1(h) if *h == sha1(b"new-d")));
+        assert!(matches!(sum, Checksum::Sha512(h) if *h == sha512(b"new-d")));
         assert_eq!(size, 5);
         fs::write(dest, b"new-d").unwrap();
         Ok(())
@@ -338,7 +354,7 @@ fn shared_maintenance_blocks_update_restart_and_other_apply() {
     let changes = [replace(
         "plugins/e.jar",
         None,
-        json!({"kind":"download","url":"https://cdn.modrinth.com/data/AABBCCDD/versions/EEFFGGHH/e.jar","sha1":sha1(b"new-e"),"size":5}),
+        json!({"kind":"download","url":"https://cdn.modrinth.com/data/AABBCCDD/versions/EEFFGGHH/e.jar","sha1":sha1(b"new-e"),"sha512":sha512(b"new-e"),"size":5}),
     )];
     let other = [replace("plugins/a.jar", Some(b"old-a"), local(&root, "a3.jar", b"new-a"))];
     let plan = artifact_tx::prepare(&srv, Scope::Plugins, &changes, &manifest(2)).unwrap();
@@ -426,8 +442,11 @@ fn scope_paths_links_and_collisions_are_rejected() {
         json!({"relative_path":"plugins/z.jar","expected_before_sha256":null,"operation":"delete","payload":jar}),
         json!({"relative_path":"plugins/z.jar","expected_before_sha256":null,"operation":"replace","payload":{"kind":"magic"}}),
         json!({"relative_path":"plugins/z.jar","expected_before_sha256":"zz","operation":"replace","payload":jar}),
-        json!({"relative_path":"plugins/z.jar","expected_before_sha256":null,"operation":"replace","payload":{"kind":"download","url":"https://evil.example/z.jar","sha1":sha1(b"z"),"size":1}}),
-        json!({"relative_path":"plugins/z.jar","expected_before_sha256":null,"operation":"replace","payload":{"kind":"download","url":"https://cdn.modrinth.com/data/A/z.jar","sha1":"short","size":1}}),
+        json!({"relative_path":"plugins/z.jar","expected_before_sha256":null,"operation":"replace","payload":{"kind":"download","url":"https://evil.example/z.jar","sha1":sha1(b"z"),"sha512":sha512(b"z"),"size":1}}),
+        // 沒有 SHA-512 或格式不對：不退回 SHA-1
+        json!({"relative_path":"plugins/z.jar","expected_before_sha256":null,"operation":"replace","payload":{"kind":"download","url":"https://cdn.modrinth.com/data/A/z.jar","sha1":sha1(b"z"),"size":1}}),
+        json!({"relative_path":"plugins/z.jar","expected_before_sha256":null,"operation":"replace","payload":{"kind":"download","url":"https://cdn.modrinth.com/data/A/z.jar","sha1":sha1(b"z"),"sha512":"short","size":1}}),
+        json!({"relative_path":"plugins/z.jar","expected_before_sha256":null,"operation":"replace","payload":{"kind":"download","url":"https://cdn.modrinth.com/data/A/z.jar","sha1":"short","sha512":sha512(b"z"),"size":1}}),
         json!({"relative_path":"plugins/z.jar","expected_before_sha256":null,"operation":"replace","payload":{"kind":"local","path":root.join("x.jar").to_string_lossy(),"sha256":sha(b"different"),"size":1}}),
     ];
     for c in malformed {

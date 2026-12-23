@@ -87,6 +87,9 @@ fn plugin_jar(path: &Path, name: &str, extra: &str) {
 fn sha256(p: &Path) -> String {
     Sha256::digest(fs::read(p).unwrap()).iter().map(|b| format!("{b:02x}")).collect()
 }
+fn sha512(p: &Path) -> String {
+    sha2::Sha512::digest(fs::read(p).unwrap()).iter().map(|b| format!("{b:02x}")).collect()
+}
 fn sha1(p: &Path) -> String {
     use sha1::Digest as _;
     sha1::Sha1::digest(fs::read(p).unwrap()).iter().map(|b| format!("{b:02x}")).collect()
@@ -178,7 +181,7 @@ fn local_import_rechecks_source_and_identity() {
 }
 
 /// 任務 5 預告：遠端插件在預覽時拿不到 JAR，下載完、換檔前要整批核對身份；撞到既有插件就整批停止。
-/// 假下載給的是 SHA-1／大小都正確的 JAR，所以擋下它的是身份核對，不是雜湊。
+/// 假下載給的是檢查碼與大小都正確的 JAR，所以擋下它的是身份核對，不是雜湊。
 #[test]
 fn downloaded_jar_identity_is_checked_before_swap() {
     let dir = server("下載 核對");
@@ -188,7 +191,7 @@ fn downloaded_jar_identity_is_checked_before_swap() {
     let bytes = fs::read(&made).unwrap();
     let v = json!({"id":"Ver00001","project_id":"Perm0002","name":"v","version_number":"2.0","version_type":"release","status":"listed",
         "date_published":"2026-01-01T00:00:00Z","game_versions":["1.21.1"],"loaders":["paper"],"dependencies":[],
-        "files":[{"filename":"perms-2.0.jar","url":"https://cdn.modrinth.com/data/Perm0002/versions/Ver00001/perms-2.0.jar","primary":true,"size":bytes.len(),"hashes":{"sha1":sha1(&made)}}]});
+        "files":[{"filename":"perms-2.0.jar","url":"https://cdn.modrinth.com/data/Perm0002/versions/Ver00001/perms-2.0.jar","primary":true,"size":bytes.len(),"hashes":{"sha1":sha1(&made),"sha512":sha512(&made)}}]});
     let mut fixtures: HashMap<String, Value> = HashMap::new();
     fixtures.insert("/project/Perm0002".into(), json!({"id":"Perm0002","title":"Perms","project_type":"plugin","server_side":"required"}));
     fixtures.insert("/project/Perm0002/version".into(), json!([v]));

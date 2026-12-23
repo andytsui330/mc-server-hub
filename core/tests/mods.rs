@@ -10,6 +10,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+const ABC_SHA512: &str = "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f";
+
 fn temp() -> PathBuf {
     // macOS 時鐘只到微秒，平行測試可能拿到同一個時間；加流水號避免撞名。
     static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -36,7 +38,7 @@ fn project(id: &str) -> Value {
     json!({"id":id,"title":id,"project_type":"mod","server_side":"required","client_side":"optional"})
 }
 fn version(project: &str, id: &str, file: &str) -> Value {
-    json!({"id":id,"project_id":project,"name":id,"version_number":id,"version_type":"release","date_published":"2026-01-01T00:00:00Z","game_versions":["1.21.1"],"loaders":["fabric"],"dependencies":[],"files":[{"filename":file,"url":format!("https://cdn.modrinth.com/data/{project}/versions/{id}/{file}"),"primary":true,"size":3,"hashes":{"sha1":"a9993e364706816aba3e25717850c26c9cd0d89d","sha512":"unused"}}]})
+    json!({"id":id,"project_id":project,"name":id,"version_number":id,"version_type":"release","date_published":"2026-01-01T00:00:00Z","game_versions":["1.21.1"],"loaders":["fabric"],"dependencies":[],"files":[{"filename":file,"url":format!("https://cdn.modrinth.com/data/{project}/versions/{id}/{file}"),"primary":true,"size":3,"hashes":{"sha1":"a9993e364706816aba3e25717850c26c9cd0d89d","sha512":ABC_SHA512}}]})
 }
 fn fixtures(versions: Vec<Value>) -> HashMap<String, Value> {
     let mut map = HashMap::new();
@@ -105,6 +107,44 @@ fn plans_required_dependencies_then_installs_and_lists_unknown_without_touching_
     let installed = mods::list_installed(&dir).unwrap();
     assert_eq!(installed["managed"].as_array().unwrap().len(), 2);
     assert_eq!(installed["unknown"], json!(["private.jar"]));
+}
+
+/// 大小與 SHA-1 都對、只有 SHA-512 不符時要擋下，既有模組與安裝紀錄不動。
+#[test]
+fn sha512_mismatch_is_blocked_before_swap() {
+    let dir = temp();
+    fs::create_dir(dir.join("mods")).unwrap();
+    fs::write(dir.join("mods/private.jar"), b"keep").unwrap();
+    let mut root = version("root", "r1", "root.jar");
+    root["files"][0]["hashes"]["sha512"] = json!("0".repeat(128));
+    let plan = client(fixtures(vec![root])).plan_install(&target(), "root", &dir).unwrap();
+    let e = mods::apply_plan(&dir, &plan, |url, dest, sum, size| {
+        assert!(matches!(sum, mc_hub_core::net::Checksum::Sha512(h) if *h == "0".repeat(128)));
+        download(url, dest, sum, size)
+    })
+    .unwrap_err();
+    assert!(e.msg.contains("SHA-512"), "{}", e.msg);
+    assert!(!dir.join("mods/root.jar").exists());
+    assert!(!dir.join(".mchub-mods.json").exists());
+    assert_eq!(fs::read(dir.join("mods/private.jar")).unwrap(), b"keep");
+    mods::ensure_safe(&dir).unwrap();
+}
+
+/// 來源沒給 SHA-512 或格式不對：預覽階段就停止，不退回 SHA-1。
+#[test]
+fn missing_sha512_stops_without_sha1_fallback() {
+    for bad in [Value::Null, json!(""), json!("unused"), json!("g".repeat(128)), json!("a".repeat(127))] {
+        let dir = temp();
+        let mut root = version("root", "r1", "root.jar");
+        if bad.is_null() {
+            root["files"][0]["hashes"].as_object_mut().unwrap().remove("sha512");
+        } else {
+            root["files"][0]["hashes"]["sha512"] = bad.clone();
+        }
+        let e = client(fixtures(vec![root])).plan_install(&target(), "root", &dir).map(|_| ()).unwrap_err();
+        assert!(e.msg.contains("SHA-512"), "{bad}: {}", e.msg);
+        assert!(!dir.join("mods").exists());
+    }
 }
 
 #[test]

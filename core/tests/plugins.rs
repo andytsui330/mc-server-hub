@@ -36,7 +36,7 @@ fn version(project: &str, id: &str, loaders: &[&str]) -> Value {
     json!({"id":id,"project_id":project,"name":id,"version_number":format!("1.0-{id}"),"version_type":"release","status":"listed",
         "date_published":"2026-01-01T00:00:00Z","game_versions":["1.21.1"],"loaders":loaders,"dependencies":[],
         "files":[{"filename":format!("{project}-{id}.jar"),"url":format!("https://cdn.modrinth.com/data/{project}/versions/{id}/{project}-{id}.jar"),
-            "primary":true,"size":10,"hashes":{"sha1":"a9993e364706816aba3e25717850c26c9cd0d89d","sha512":"unused"}}]})
+            "primary":true,"size":10,"hashes":{"sha1":"a9993e364706816aba3e25717850c26c9cd0d89d","sha512":"0".repeat(128)}}]})
 }
 type Seen = Arc<Mutex<Vec<String>>>;
 fn client(projects: Vec<Value>, versions: Vec<Value>) -> (Client<impl FnMut(&str) -> Result<Value>>, Seen) {
@@ -437,6 +437,10 @@ fn sha1_hex(b: &[u8]) -> String {
     use sha1::Digest;
     sha1::Sha1::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
+fn sha512_hex(b: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha512::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+}
 fn sha256_hex(b: &[u8]) -> String {
     use sha2::Digest;
     sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
@@ -444,7 +448,37 @@ fn sha256_hex(b: &[u8]) -> String {
 fn release(project: &str, id: &str, date: &str, file: &str, bytes: &[u8], deps: Value) -> Value {
     json!({"id":id,"project_id":project,"name":id,"version_number":id,"version_type":"release","status":"listed","date_published":date,
         "game_versions":["1.21.1"],"loaders":["paper"],"dependencies":deps,
-        "files":[{"filename":file,"url":format!("https://cdn.modrinth.com/data/{project}/versions/{id}/{file}"),"primary":true,"size":bytes.len(),"hashes":{"sha1":sha1_hex(bytes)}}]})
+        "files":[{"filename":file,"url":format!("https://cdn.modrinth.com/data/{project}/versions/{id}/{file}"),"primary":true,"size":bytes.len(),"hashes":{"sha1":sha1_hex(bytes),"sha512":sha512_hex(bytes)}}]})
+}
+
+/// 插件也一樣：來源沒給 SHA-512 就停在預覽；有給但不符就不換檔。兩種都不退回 SHA-1。
+#[test]
+fn plugin_download_requires_matching_sha512() {
+    let dir = temp("sha512");
+    let jar = plugin_jar_bytes("Managed", "1");
+    let good = release("Mng00001", "MngV0001", "2026-01-01T00:00:00Z", "managed.jar", &jar, json!([]));
+    let (mut missing, mut wrong) = (good.clone(), good.clone());
+    missing["files"][0]["hashes"].as_object_mut().unwrap().remove("sha512");
+    wrong["files"][0]["hashes"]["sha512"] = json!("0".repeat(128));
+    let api = |v: Value| client(vec![project("Mng00001", "plugin", "required")], vec![v]).0;
+
+    let e = api(missing).plan_install(&paper(), "Mng00001", &dir).map(|_| ()).unwrap_err();
+    assert!(e.msg.contains("SHA-512"), "{}", e.msg);
+
+    let put = |_: &str, p: &Path, sum: &mc_hub_core::net::Checksum, _: u64| -> Result<()> {
+        assert!(matches!(sum, mc_hub_core::net::Checksum::Sha512(_)));
+        fs::write(p, &jar).unwrap();
+        Ok(())
+    };
+    let plan = api(wrong).plan_install(&paper(), "Mng00001", &dir).unwrap();
+    let e = plugins::apply(&dir, &paper(), &plan, put).unwrap_err();
+    assert!(e.msg.contains("SHA-512"), "{}", e.msg);
+    assert!(!dir.join("plugins/managed.jar").exists());
+    artifact_tx::ensure_safe(&dir).unwrap();
+
+    let plan = api(good).plan_install(&paper(), "Mng00001", &dir).unwrap();
+    plugins::apply(&dir, &paper(), &plan, put).unwrap();
+    assert_eq!(fs::read(dir.join("plugins/managed.jar")).unwrap(), jar);
 }
 
 /// 任務 6：更新只針對平台安裝的插件；原檔名就地換新（不留兩份同身份 JAR），新增的必要相依一起裝，身份換掉就整批停止。

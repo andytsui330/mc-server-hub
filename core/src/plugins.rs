@@ -163,7 +163,7 @@ impl<F: FnMut(&str) -> Result<Value>> Client<F> {
             .files
             .iter()
             .map(|f| json!({"relative_path":format!("plugins/{}",f["filename"].as_str().unwrap_or_default()),"expected_before_sha256":null,"operation":"replace",
-                "payload":{"kind":"download","url":f["url"],"sha1":f["sha1"],"size":f["size"]}}))
+                "payload":{"kind":"download","url":f["url"],"sha1":f["sha1"],"sha512":f["sha512"],"size":f["size"]}}))
             .collect();
         // 從既有清單出發，保留其他欄位。
         let mut next = base.clone();
@@ -262,7 +262,7 @@ impl<F: FnMut(&str) -> Result<Value>> Client<F> {
                         None => json!(inspect_jar(&crate::fs_safe::child(dir, &Path::new("plugins").join(name))?)?["name"]),
                     };
                     entry["dependency"] = old["dependency"].clone();
-                    changes.push(json!({"relative_path":format!("plugins/{name}"),"expected_before_sha256":h,"operation":"replace","payload":{"kind":"download","url":f["url"],"sha1":f["sha1"],"size":f["size"]}}));
+                    changes.push(json!({"relative_path":format!("plugins/{name}"),"expected_before_sha256":h,"operation":"replace","payload":{"kind":"download","url":f["url"],"sha1":f["sha1"],"sha512":f["sha512"],"size":f["size"]}}));
                     files.push(json!({"project_id":f["project_id"],"title":f["title"],"from":old["version_number"],"to":f["version_number"],"filename":name,"size":f["size"],"dependency":false}));
                 }
                 None => {
@@ -270,7 +270,7 @@ impl<F: FnMut(&str) -> Result<Value>> Client<F> {
                     if !names.insert(name.to_lowercase()) || present.contains(&name.to_lowercase()) {
                         return Err(err(format!("新的必要相依「{name}」與既有檔案同名，無法安全安裝。")));
                     }
-                    changes.push(json!({"relative_path":format!("plugins/{name}"),"expected_before_sha256":null,"operation":"replace","payload":{"kind":"download","url":f["url"],"sha1":f["sha1"],"size":f["size"]}}));
+                    changes.push(json!({"relative_path":format!("plugins/{name}"),"expected_before_sha256":null,"operation":"replace","payload":{"kind":"download","url":f["url"],"sha1":f["sha1"],"sha512":f["sha512"],"size":f["size"]}}));
                     files.push(json!({"project_id":f["project_id"],"title":f["title"],"from":null,"to":f["version_number"],"filename":name,"size":f["size"],"dependency":true}));
                 }
             }
@@ -415,9 +415,10 @@ fn version_file(v: &Value) -> Result<Value> {
     if sha1.len() != 40 || !sha1.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(err("Modrinth 缺少正確的 SHA-1 檢查碼，已停止。"));
     }
+    let sha512 = crate::net::modrinth_sha512(f)?;
     let size = f["size"].as_u64().filter(|s| *s > 0 && *s <= 2_147_483_648).ok_or_else(|| err("插件檔案大小不合理。"))?;
     Ok(json!({"project_id":v["project_id"],"version_id":v["id"],"version_number":v["version_number"],"version_type":v["version_type"],"date_published":v["date_published"],
-        "filename":f["filename"],"url":url,"sha1":sha1.to_ascii_lowercase(),"size":size,"dependencies":v["dependencies"]}))
+        "filename":f["filename"],"url":url,"sha1":sha1.to_ascii_lowercase(),"sha512":sha512,"size":size,"dependencies":v["dependencies"]}))
 }
 fn manifest_entry(f: &Value) -> Value {
     json!({"source":"modrinth","project_id":f["project_id"],"version_id":f["version_id"],"version_number":f["version_number"],"title":f["title"],
