@@ -115,7 +115,7 @@ async function main(){report.before=real();report.home_servers_before=fs.existsS
   await page.locator('#plugin-plan-cancel').click();await plan.waitFor({state:'hidden'});await page.getByText('已取消，沒有變更任何檔案',{exact:true}).waitFor();
   assert.equal(await page.locator('#plugin-query').inputValue(),'luck','取消後保留搜尋字');
   await page.getByRole('button',{name:/^檢查安裝與相依/}).click();await plan.waitFor();
-  await page.locator('#plugin-plan-apply').click();const dlg=page.getByRole('dialog');await dlg.waitFor();assert.match(await dlg.innerText(),/核對 SHA-1/);
+  await page.locator('#plugin-plan-apply').click();const dlg=page.getByRole('dialog');await dlg.waitFor();assert.match(await dlg.innerText(),/核對 SHA-512/);
   await dlg.getByRole('button',{name:/^確認安裝/}).click();
   const err=page.locator('#plugin-error');await err.filter({hasText:'模擬：下載中斷'}).waitFor();assert.match(await err.innerText(),/變更清單已作廢/);
   assert.equal(await page.evaluate(()=>document.activeElement?.id),'plugin-error','失敗時焦點移到錯誤訊息');
