@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MANIFEST: &str = "manifest.json";
@@ -345,7 +345,13 @@ fn hash_file(path: &Path) -> Result<(u64, String)> {
     Ok((bytes, format!("{:x}", hash.finalize())))
 }
 
-fn walk(root: &Path, relative: &Path, inventory: &mut BTreeMap<String, Value>) -> Result<()> {
+/// 只列清單與檢查檔案類型；檔案先記在 files，之後由 hash_files 一起算 SHA-256。
+fn walk(
+    root: &Path,
+    relative: &Path,
+    inventory: &mut BTreeMap<String, Value>,
+    files: &mut Vec<(String, PathBuf)>,
+) -> Result<()> {
     let path = root.join(relative);
     let m = metadata(&path)?;
     let key = relative
@@ -356,21 +362,71 @@ fn walk(root: &Path, relative: &Path, inventory: &mut BTreeMap<String, Value>) -
         inventory.insert(key, json!({"kind": "directory"}));
         for entry in fs::read_dir(&path).map_err(error)? {
             let entry = entry.map_err(error)?;
-            walk(root, &relative.join(entry.file_name()), inventory)?;
+            walk(root, &relative.join(entry.file_name()), inventory, files)?;
         }
     } else if m.is_file() {
-        let (bytes, hash) = hash_file(&path)?;
-        inventory.insert(key, json!({"kind": "file", "bytes": bytes, "sha256": hash}));
+        files.push((key, path));
     } else {
         return Err(error(format!("不支援的檔案類型：{}", path.display())));
     }
     Ok(())
 }
 
+/// 每個檔都完整讀過並算 SHA-256，只是分給最多 8 條執行緒；任何一個檔失敗就整批失敗。
+fn hash_files(files: &[(String, PathBuf)]) -> Result<Vec<(u64, String)>> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8)
+        .min(files.len());
+    if workers <= 1 {
+        return files.iter().map(|(_, path)| hash_file(path)).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let parts: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    while !failed.load(Ordering::Relaxed) {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some((_, path)) = files.get(i) else { break };
+                        let result = hash_file(path);
+                        if result.is_err() {
+                            failed.store(true, Ordering::Relaxed);
+                        }
+                        done.push((i, result));
+                    }
+                    done
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join()).collect()
+    });
+    let mut done = Vec::with_capacity(files.len());
+    for part in parts {
+        done.extend(part.map_err(|_| error("檔案核對中斷"))?);
+    }
+    done.sort_unstable_by_key(|(i, _)| *i);
+    let hashes = done
+        .into_iter()
+        .map(|(_, result)| result)
+        .collect::<Result<Vec<_>>>()?;
+    if hashes.len() != files.len() {
+        return Err(error("有檔案沒有核對到"));
+    }
+    Ok(hashes)
+}
+
 fn inventory(root: &Path, worlds: &[String]) -> Result<Value> {
     let mut items = BTreeMap::new();
+    let mut files = Vec::new();
     for world in worlds {
-        walk(root, Path::new(world), &mut items)?;
+        walk(root, Path::new(world), &mut items, &mut files)?;
+    }
+    let hashes = hash_files(&files)?;
+    for ((key, _), (bytes, hash)) in files.into_iter().zip(hashes) {
+        items.insert(key, json!({"kind": "file", "bytes": bytes, "sha256": hash}));
     }
     serde_json::to_value(items).map_err(error)
 }
@@ -929,6 +985,39 @@ mod tests {
         );
         if let Err(e) = second {
             assert_eq!(e.msg, "這一秒已經有一份備份了，請稍後再按一次。");
+        }
+    }
+
+    #[test]
+    fn parallel_hashes_match_one_by_one_and_keep_order() {
+        let d = temp("backup-parallel-hash");
+        assert!(hash_files(&[]).unwrap().is_empty());
+        let mut files = Vec::new();
+        for i in 0..300usize {
+            let path = d.join(format!("{i}.dat"));
+            // 含 0 位元組、剛好一個讀取區塊與跨區塊的檔
+            let size = [0, 1, 700, 65_536, 65_537, 200_000][i % 6];
+            fs::write(&path, vec![(i % 251) as u8; size]).unwrap();
+            files.push((i.to_string(), path));
+        }
+        let one_by_one: Vec<_> = files.iter().map(|(_, p)| hash_file(p).unwrap()).collect();
+        assert_eq!(hash_files(&files).unwrap(), one_by_one);
+    }
+
+    #[test]
+    fn any_unreadable_file_fails_the_whole_hash_batch() {
+        let d = temp("backup-hash-failure");
+        let mut files = Vec::new();
+        for i in 0..100usize {
+            let path = d.join(format!("{i}.dat"));
+            fs::write(&path, b"x").unwrap();
+            files.push((i.to_string(), path));
+        }
+        for missing in [0, 57, 99] {
+            let mut broken = files.clone();
+            broken[missing].1 = d.join("missing.dat");
+            let expected = hash_file(&broken[missing].1).unwrap_err().msg;
+            assert_eq!(hash_files(&broken).unwrap_err().msg, expected);
         }
     }
 }
