@@ -19,6 +19,8 @@ Mac 打包下限設為 macOS 11，這是建置設定，不代表所有 macOS 版
 
 ![2.0主畫面，隔離假服示範](docs/screenshot.png)
 
+> 🎬 **2.1.1 完整功能產品片（約 2 分鐘）**：[在 Threads 觀看完整影片](https://www.threads.com/@andytsui_1220/post/DhX1LH1Dr2i)
+
 ## 第一次使用
 
 ### 玩家名單出現大量 Anonymous Player
